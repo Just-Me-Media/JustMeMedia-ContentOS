@@ -1,0 +1,43 @@
+filename,color_source,white_source,wordmark_source
+apple.svg,simple-icons/apple (filled #000000),simple-icons/apple (filled white),
+openai.svg,@lobehub/icons-static-svg/openai (filled #000000),@lobehub/icons-static-svg/openai (filled white),@lobehub/icons-static-svg/openai-text
+anthropic.svg,@lobehub/icons-static-svg/anthropic (filled #191919),@lobehub/icons-static-svg/anthropic (filled white),@lobehub/icons-static-svg/anthropic-text
+google.svg,@lobehub/icons-static-svg/google-color,simple-icons/google (filled white),
+microsoft.svg,@lobehub/icons-static-svg/microsoft-color,simple-icons v9/microsoft (filled white),@lobehub/icons-static-svg/microsoft-text
+nvidia.svg,simple-icons/nvidia (filled #76B900),simple-icons/nvidia (filled white),@lobehub/icons-static-svg/nvidia-text
+meta.svg,@lobehub/icons-static-svg/meta-color,simple-icons/meta (filled white),
+aws.svg,@lobehub/icons-static-svg/aws-color,@lobehub/icons-static-svg/aws (filled white),@lobehub/icons-static-svg/aws-text
+huggingface.svg,@lobehub/icons-static-svg/huggingface-color,simple-icons/huggingface (filled white),
+github.svg,simple-icons/github (filled #181717),simple-icons/github (filled white),@lobehub/icons-static-svg/github-text
+gitlab.svg,@iconify-json/logos/gitlab-icon,simple-icons/gitlab (filled white),@iconify-json/logos/gitlab
+docker.svg,simple-icons/docker (filled #2496ED),simple-icons/docker (filled white),@iconify-json/logos/docker
+linux-foundation.svg,simple-icons/linuxfoundation (filled #003778),simple-icons/linuxfoundation (filled white),
+python.svg,@iconify-json/logos/python,simple-icons/python (filled white),
+osi.svg,simple-icons/opensourceinitiative (filled #3DA639),simple-icons/opensourceinitiative (filled white),
+mozilla.svg,simple-icons/mozilla (filled #000000),simple-icons/mozilla (filled white),@iconify-json/logos/mozilla
+ibm.svg,@lobehub/icons-static-svg/ibm (filled #0F62FE),@lobehub/icons-static-svg/ibm (filled white),@lobehub/icons-static-svg/ibm-text
+intel.svg,simple-icons/intel (filled #0071C5),simple-icons/intel (filled white),@iconify-json/logos/intel
+amd.svg,simple-icons/amd (filled #000000),simple-icons/amd (filled white),@iconify-json/logos/amd
+qualcomm.svg,simple-icons/qualcomm (filled #3253DC),simple-icons/qualcomm (filled white),@iconify-json/logos/qualcomm
+oracle.svg,@iconify-json/logos/oracle,@iconify-json/logos/oracle (filled white),@iconify-json/logos/oracle
+salesforce.svg,simple-icons v9/salesforce (filled #00A1E0),simple-icons v9/salesforce (filled white),
+adobe.svg,@lobehub/icons-static-svg/adobe-color,@lobehub/icons-static-svg/adobe (filled white),@lobehub/icons-static-svg/adobe-text
+shopify.svg,@iconify-json/logos/shopify,simple-icons/shopify (filled white),
+cloudflare.svg,simple-icons/cloudflare (filled #F38020),simple-icons/cloudflare (filled white),@lobehub/icons-static-svg/cloudflare-text
+vercel.svg,simple-icons/vercel (filled #000000),simple-icons/vercel (filled white),@lobehub/icons-static-svg/vercel-text
+mistral.svg,@lobehub/icons-static-svg/mistral-color,simple-icons/mistralai (filled white),
+cohere.svg,@lobehub/icons-static-svg/cohere-color,@lobehub/icons-static-svg/cohere (filled white),@lobehub/icons-static-svg/cohere-text
+perplexity.svg,simple-icons/perplexity (filled #1FB8CD),simple-icons/perplexity (filled white),@lobehub/icons-static-svg/perplexity-text
+xai.svg,@lobehub/icons-static-svg/xai (filled #000000),@lobehub/icons-static-svg/xai (filled white),
+deepseek.svg,@lobehub/icons-static-svg/deepseek-color,simple-icons/deepseek (filled white),@lobehub/icons-static-svg/deepseek-text
+chatgpt.svg,@lobehub/icons-static-svg/openai (filled #000000),@lobehub/icons-static-svg/openai (filled white),
+claude.svg,@lobehub/icons-static-svg/claude-color,simple-icons/claude (filled white),@lobehub/icons-static-svg/claude-text
+gemini.svg,@lobehub/icons-static-svg/gemini-color,@lobehub/icons-static-svg/gemini (filled white),@lobehub/icons-static-svg/gemini-text
+github-copilot.svg,simple-icons/githubcopilot (filled #000000),simple-icons/githubcopilot (filled white),@lobehub/icons-static-svg/githubcopilot-text
+microsoft-copilot.svg,@lobehub/icons-static-svg/copilot-color,@lobehub/icons-static-svg/copilot (filled white),
+aws-bedrock.svg,@lobehub/icons-static-svg/bedrock-color,@lobehub/icons-static-svg/bedrock (filled white),
+react.svg,simple-icons/react (filled #087EA4),simple-icons/react (filled white),
+kubernetes.svg,simple-icons/kubernetes (filled #326CE5),simple-icons/kubernetes (filled white),
+pytorch.svg,simple-icons/pytorch (filled #EE4C2C),simple-icons/pytorch (filled white),@iconify-json/logos/pytorch
+tensorflow.svg,simple-icons/tensorflow (filled #FF6F00),simple-icons/tensorflow (filled white),
+ollama.svg,simple-icons/ollama (filled #000000),simple-icons/ollama (filled white),
