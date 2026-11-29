@@ -15,7 +15,7 @@ import time
 import traceback
 
 from app.server import (
-    claim_job, complete_job, compose_branded_image, db, deep_research_story,
+    claim_job, complete_job, compose_branded_image, db, deep_research_story, MEDIA_DIR,
     enqueue_job, evaluate_draft_quality, fetch_rss_feed,
     generate_image, get_available_providers,
 )
@@ -23,7 +23,7 @@ from app.server import (
 # Keep the imports above readable while avoiding a circular import from worker.
 from app.server import (
     filter_low_quality_stories, now_iso, record_source_health, run_roundtable, verify_claims,
-    draw_things_available,
+    detect_unwanted_image_text, draw_things_available,
 )
 from app.server import fail_job
 
@@ -182,6 +182,13 @@ def _run_image_generation(payload: dict, parent_job_id: int) -> dict:
     image = generate_image(row["image_prompt"], width=1024, height=576, steps=20)
     if not image.get("ok") or not image.get("filename"):
         raise RuntimeError(image.get("error", "Image generation failed"))
+    unwanted_text = detect_unwanted_image_text(image["filename"])
+    if unwanted_text:
+        try:
+            (MEDIA_DIR / image["filename"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"Generated background contains text-like artifacts: {', '.join(unwanted_text[:3])}")
     media_url = f"/api/media/{image['filename']}"
     try:
         report = json.loads(row["verification_report"] or "{}")

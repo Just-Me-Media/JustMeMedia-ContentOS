@@ -1056,6 +1056,33 @@ def check_for_update() -> dict:
         return {"ok": True, "current_version": CONTENTOS_VERSION, "latest_version": CONTENTOS_VERSION, "up_to_date": True, "note": str(exc)}
 
 
+def detect_unwanted_image_text(filename: str) -> list[str]:
+    """Use macOS Vision OCR to reject model-generated text in raw backgrounds."""
+    if sys.platform != "darwin" or not shutil.which("swift"):
+        return []
+    path = MEDIA_DIR / Path(filename).name
+    script = Path(_ROOT) / "scripts" / "ocr_image.swift"
+    if not path.is_file() or not script.is_file():
+        return []
+    try:
+        result = subprocess.run(
+            ["swift", str(script), str(path)], capture_output=True, text=True,
+            timeout=45, check=False,
+        )
+        unwanted = []
+        for line in result.stdout.splitlines():
+            confidence, _, text = line.partition("\t")
+            try:
+                score = float(confidence)
+            except ValueError:
+                continue
+            text = text.strip()
+            if score >= 0.5 and len(re.sub(r"[^A-Za-z0-9]", "", text)) >= 3:
+                unwanted.append(text)
+        return unwanted
+    except (OSError, subprocess.SubprocessError):
+        return []
+
 def _save_image_b64(b64_data: str, filename: str) -> str:
     """Decode and save a base64 image to MEDIA_DIR. Returns filename."""
     import base64
@@ -4491,14 +4518,21 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         img_res = generate_image(res["image_prompt"], width=1024, height=576, steps=20)
                         if img_res.get("ok") and img_res.get("filename"):
-                            media_url = f"/api/media/{img_res['filename']}"
-                            available_logos = (res.get("logo_plan") or {}).get("available") or []
-                            if available_logos:
-                                composed = compose_branded_image(
-                                    img_res["filename"], title, available_logos[0]["id"], available_logos[0].get("label", ""), url
-                                )
-                                if composed.get("ok"):
-                                    media_url = composed["url"]
+                            unwanted_text = detect_unwanted_image_text(img_res["filename"])
+                            if unwanted_text:
+                                try:
+                                    (MEDIA_DIR / img_res["filename"]).unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                            else:
+                                media_url = f"/api/media/{img_res['filename']}"
+                                available_logos = (res.get("logo_plan") or {}).get("available") or []
+                                if available_logos:
+                                    composed = compose_branded_image(
+                                        img_res["filename"], title, available_logos[0]["id"], available_logos[0].get("label", ""), url
+                                    )
+                                    if composed.get("ok"):
+                                        media_url = composed["url"]
                     except Exception:
                         media_url = ""
                 
