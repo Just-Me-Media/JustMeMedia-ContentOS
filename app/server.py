@@ -8,6 +8,7 @@ Dual-host compatible: Windows (ThinkCentre) and macOS (M1 Pro).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import random
@@ -25,6 +26,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from html import escape as html_escape
 from html import unescape as html_unescape
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -237,9 +239,13 @@ def connect_db() -> sqlite3.Connection:
             approved_at TEXT NOT NULL,
             platform TEXT NOT NULL,
             notes TEXT NOT NULL DEFAULT '',
+            content_hash TEXT NOT NULL DEFAULT '',
             FOREIGN KEY (draft_id) REFERENCES drafts(id) ON DELETE CASCADE
         )
     """)
+    approval_cols = [row["name"] for row in conn.execute("PRAGMA table_info(approvals)").fetchall()]
+    if "content_hash" not in approval_cols:
+        conn.execute("ALTER TABLE approvals ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
 
     # 6. Rejected / dismissed sources (user dismissed an article they do not want)
     conn.execute("""
@@ -376,6 +382,34 @@ def connect_db() -> sqlite3.Connection:
         )
     """)
 
+    # Durable automation jobs. Workers claim rows with a lease so work can
+    # resume after a crash without duplicating active jobs.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            dedupe_key TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'queued',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            result_json TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            available_at TEXT NOT NULL,
+            locked_at TEXT NOT NULL DEFAULT '',
+            locked_by TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL DEFAULT '',
+            completed_at TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_ready ON jobs(status, available_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at)")
+    job_cols = [row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
+    if "dedupe_key" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key)")
     conn.commit()
     return conn
 
@@ -392,6 +426,141 @@ def db() -> Iterator[sqlite3.Connection]:
     finally:
         conn.close()
 
+
+JOB_KINDS = frozenset({"feed_scan", "research_story", "draft_story", "quality_review", "image_generation", "research", "draft", "image", "quality_review", "publish"})
+JOB_LEASE_SECONDS = 900
+
+def enqueue_job(kind: str, payload: dict | None = None, max_attempts: int = 3,
+                available_at: str | None = None, dedupe_key: str = "") -> int:
+    """Persist a job for a worker; no work is performed in the request thread."""
+    if kind not in JOB_KINDS:
+        raise ApiError(400, f"Unsupported job kind: {kind}")
+    if not isinstance(payload or {}, dict):
+        raise ApiError(400, "Job payload must be an object.")
+    if not isinstance(max_attempts, int) or not 1 <= max_attempts <= 10:
+        raise ApiError(400, "max_attempts must be an integer between 1 and 10.")
+    stamp = now_iso()
+    with db() as conn:
+        if dedupe_key:
+            existing = conn.execute(
+                "SELECT id FROM jobs WHERE dedupe_key=? AND status IN ('queued','running','completed') ORDER BY id DESC LIMIT 1",
+                (dedupe_key,),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
+        cur = conn.execute(
+            """INSERT INTO jobs(kind, dedupe_key, payload_json, max_attempts, available_at, created_at, updated_at)
+               VALUES(?,?,?,?,?,?,?)""",
+            (kind, dedupe_key, json.dumps(payload or {}, ensure_ascii=False), max_attempts,
+             available_at or stamp, stamp, stamp),
+        )
+        return int(cur.lastrowid)
+
+def claim_job(worker_id: str, kinds: list[str] | None = None) -> dict | None:
+    """Atomically claim one queued or expired job using SQLite's write lock."""
+    if not worker_id:
+        raise ValueError("worker_id is required")
+    now = datetime.now(timezone.utc)
+    now_text = now.isoformat(timespec="seconds")
+    lease_cutoff = (now - timedelta(seconds=JOB_LEASE_SECONDS)).isoformat(timespec="seconds")
+    conn = connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        params: list[str] = [now_text, lease_cutoff]
+        kind_clause = ""
+        if kinds:
+            valid_kinds = [kind for kind in kinds if kind in JOB_KINDS]
+            if not valid_kinds:
+                conn.rollback()
+                return None
+            kind_clause = " AND kind IN (" + ",".join("?" for _ in valid_kinds) + ")"
+            params.extend(valid_kinds)
+        row = conn.execute(
+            """SELECT * FROM jobs
+               WHERE ((status = 'queued' AND available_at <= ?)
+                  OR (status = 'running' AND locked_at != '' AND locked_at <= ?))
+               """ + kind_clause + " ORDER BY id LIMIT 1",
+            tuple(params),
+        ).fetchone()
+        if not row:
+            conn.commit()
+            return None
+        job_id = row["id"]
+        conn.execute(
+            """UPDATE jobs SET status='running', attempts=attempts + 1,
+               locked_at=?, locked_by=?, started_at=COALESCE(NULLIF(started_at, ''), ?),
+               updated_at=? WHERE id=?""",
+            (now_text, worker_id, now_text, now_text, job_id),
+        )
+        conn.commit()
+        claimed = dict(row)
+        claimed["status"] = "running"
+        claimed["attempts"] = row["attempts"] + 1
+        claimed["locked_at"] = now_text
+        claimed["locked_by"] = worker_id
+        claimed["payload"] = json.loads(row["payload_json"] or "{}")
+        return claimed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+def complete_job(job_id: int, result: dict | None = None) -> None:
+    stamp = now_iso()
+    with db() as conn:
+        conn.execute(
+            """UPDATE jobs SET status='completed', result_json=?, completed_at=?,
+               locked_at='', locked_by='', updated_at=? WHERE id=? AND status='running'""",
+            (json.dumps(result or {}, ensure_ascii=False), stamp, stamp, job_id),
+        )
+
+def fail_job(job_id: int, error: str, retry_delay_seconds: int = 60) -> None:
+    stamp = now_iso()
+    with db() as conn:
+        row = conn.execute("SELECT attempts, max_attempts FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return
+        retry = row["attempts"] < row["max_attempts"]
+        available = (datetime.now(timezone.utc) + timedelta(seconds=max(0, retry_delay_seconds))).isoformat(timespec="seconds")
+        conn.execute(
+            """UPDATE jobs SET status=?, error=?, available_at=?, locked_at='', locked_by='', updated_at=?
+               WHERE id=? AND status='running'""",
+            ("queued" if retry else "failed", str(error)[:2000], available, stamp, job_id),
+        )
+
+def retry_job(job_id: int) -> None:
+    """Put a failed job back in the queue for an intentional manual retry."""
+    stamp = now_iso()
+    with db() as conn:
+        cur = conn.execute(
+            """UPDATE jobs SET status='queued', attempts=0, error='', available_at=?,
+               locked_at='', locked_by='', started_at='', completed_at='', updated_at=?
+               WHERE id=? AND status='failed'""",
+            (stamp, stamp, job_id),
+        )
+        if cur.rowcount == 0:
+            row = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                raise ApiError(404, "Job not found")
+            raise ApiError(409, "Only failed jobs can be retried.")
+
+def list_jobs(status: str = "", limit: int = 50) -> list[dict]:
+    limit = max(1, min(int(limit), 200))
+    with db() as conn:
+        if status:
+            rows = conn.execute("SELECT * FROM jobs WHERE status=? ORDER BY id DESC LIMIT ?", (status, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        except json.JSONDecodeError:
+            item["payload"] = {}
+        result.append(item)
+    return result
 
 def log_activity(action: str, entity_type: str = "", entity_id: int = None, details: str = "") -> None:
     """Log an activity to the audit trail."""
@@ -632,6 +801,62 @@ def generate_local_image(prompt: str, negative_prompt: str = "", width: int = 10
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
+
+def compose_branded_image(filename: str, headline: str, logo_id: str, source_label: str = "", source_url: str = "") -> dict:
+    """Compose a trust-safe SVG overlay using a real approved logo asset.
+
+    The generated background remains untouched; exact text and the logo are
+    rendered by ContentOS rather than by the image model.
+    """
+    if not filename or Path(filename).name != filename:
+        return {"ok": False, "error": "Invalid image filename."}
+    base_path = MEDIA_DIR / filename
+    if not base_path.is_file():
+        return {"ok": False, "error": "Base image not found."}
+    logo = LOGO_CATALOG.get(logo_id)
+    if not logo:
+        return {"ok": False, "error": "Unknown logo asset."}
+    logo_path = Path(_ROOT) / logo["asset"]
+    if not logo_path.is_file():
+        return {"ok": False, "error": f"Approved logo asset is missing: {logo['asset']}"}
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(base_path.suffix.lower())
+    if not mime:
+        return {"ok": False, "error": "Base image must be PNG, JPEG, or WebP."}
+    import base64
+    image_data = base64.b64encode(base_path.read_bytes()).decode("ascii")
+    logo_mime = "image/svg+xml" if logo_path.suffix.lower() == ".svg" else "image/png"
+    logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
+    words = (headline or "").split()
+    lines: list[str] = []
+    line = ""
+    for word in words:
+        candidate = f"{line} {word}".strip()
+        if line and len(candidate) > 38:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        lines.append(line)
+    lines = lines[:3] or ["Just Me Media"]
+    text_nodes = "".join(
+        f'<text x="64" y="{430 + i * 44}" fill="#ffffff" font-size="34" font-weight="700">{html_escape(text)}</text>'
+        for i, text in enumerate(lines)
+    )
+    label = html_escape(source_label or logo["label"])
+    out_name = f"branded_{base_path.stem}_{logo_id}.svg"
+    out_path = MEDIA_DIR / out_name
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="576" viewBox="0 0 1024 576">
+  <metadata>Original source: {html_escape(source_url)}</metadata>
+  <image href="data:{mime};base64,{image_data}" width="1024" height="576" preserveAspectRatio="xMidYMid slice"/>
+  <rect x="0" y="360" width="1024" height="216" fill="#07100dcc"/>
+  <image href="data:{logo_mime};base64,{logo_data}" x="832" y="36" width="136" height="64" preserveAspectRatio="xMidYMid meet"/>
+  <text x="64" y="402" fill="#8ff0c6" font-size="14" font-weight="700" letter-spacing="2">{label.upper()}</text>
+  {text_nodes}
+  <text x="64" y="548" fill="#b7c8c0" font-size="13" font-weight="600" letter-spacing="1">JUST ME MEDIA · VERIFIED EDITORIAL</text>
+</svg>'''
+    out_path.write_text(svg, encoding="utf-8")
+    return {"ok": True, "filename": out_name, "url": f"/api/media/{out_name}", "logo_id": logo_id}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PHASE E: WEBHOOK DISPATCHER
@@ -993,6 +1218,65 @@ class ApiError(Exception):
         self.status = status
         self.message = message
 
+
+def draft_content_hash(draft: sqlite3.Row | dict) -> str:
+    """Return a stable fingerprint for the content that requires approval."""
+    fields = {
+        "title": draft.get("title", ""),
+        "body": draft.get("body", ""),
+        "body_html": draft.get("body_html", ""),
+        "platform": draft.get("platform", ""),
+        "image_prompt": draft.get("image_prompt", ""),
+        "tags": draft.get("tags", ""),
+    }
+    encoded = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+def _require_approved_draft(conn: sqlite3.Connection, draft_id: int) -> dict:
+    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    if not row:
+        raise ApiError(404, "Draft not found")
+    draft = dict(row)
+    if draft.get("status") != "Approved":
+        raise ApiError(409, "Draft must be approved before publishing.")
+    platform = draft.get("platform", "")
+    content_hash = draft_content_hash(draft)
+    approved = conn.execute(
+        """SELECT 1 FROM approvals
+           WHERE draft_id = ? AND platform = ? AND content_hash = ?
+           ORDER BY id DESC LIMIT 1""",
+        (draft_id, platform, content_hash),
+    ).fetchone()
+    if not approved:
+        raise ApiError(409, "Draft approval is missing or no longer matches the current content.")
+    return draft
+
+def _read_json_body(handler: BaseHTTPRequestHandler) -> dict:
+    """Read and validate the JSON body for every state-changing request."""
+    content_type = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise ApiError(415, "Content-Type must be application/json.")
+    length_hdr = handler.headers.get("Content-Length")
+    if length_hdr is None:
+        raise ApiError(411, "Length Required: Content-Length header is mandatory.")
+    try:
+        length = int(length_hdr)
+    except ValueError:
+        raise ApiError(400, f"Invalid Content-Length: {length_hdr!r}.") from None
+    if length < 0:
+        raise ApiError(400, "Content-Length must be non-negative.")
+    if length > MAX_BODY_BYTES:
+        raise ApiError(413, f"Payload Too Large: {length} bytes exceeds {MAX_BODY_BYTES} byte limit.")
+    raw_body = handler.rfile.read(length)
+    if len(raw_body) != length:
+        raise ApiError(400, "Client closed connection before sending the full payload.")
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if length > 0 else {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApiError(400, f"Malformed JSON: {exc}.") from None
+    if not isinstance(payload, dict):
+        raise ApiError(400, "JSON payload must be an object.")
+    return payload
 
 def string_field(payload: dict, name: str) -> str:
     val = payload.get(name, "")
@@ -1991,6 +2275,121 @@ def run_chat(provider_id: str, message: str, title: str = "", body: str = "",
     return parsed
 
 
+def evaluate_draft_quality(title: str, body: str, platform: str,
+                           source_url: str = "", verification_report: dict | None = None) -> dict:
+    """Run a deterministic preflight before a draft enters the automation queue.
+
+    This is a safety and consistency gate, not a claim that heuristics replace
+    editorial judgment. It produces explainable scores for the review queue.
+    """
+    text = (body or "").strip()
+    lower = text.lower()
+    report = verification_report or {}
+    facts = report.get("facts") or []
+    verdicts = {str(f.get("verdict", "")).lower() for f in facts if isinstance(f, dict)}
+    issues: list[str] = []
+    scores: dict[str, int] = {}
+
+    scores["source_reliability"] = 20 if source_url.startswith("https://") else 8
+    if not source_url:
+        issues.append("No source URL is attached.")
+    if report.get("ok") and facts and "unverifiable" not in verdicts:
+        scores["factual_support"] = 20
+    elif report.get("ok") and facts:
+        scores["factual_support"] = 10
+        issues.append("One or more source claims remain unverifiable.")
+    else:
+        scores["factual_support"] = 8
+        issues.append("Independent fact verification is missing or failed.")
+
+    scores["original_insight"] = 15 if len(text) >= 500 and re.search(r"\b(because|means|implication|lesson|takeaway)\b", lower) else 8
+    scores["audience_value"] = 15 if len(text) >= 250 and re.search(r"\b(you|your|teams?|creators?|leaders?|developers?)\b", lower) else 8
+    slop_terms = ("delve", "leverage", "transformative", "game-changing", "in today's fast-paced world")
+    slop_hits = sum(1 for term in slop_terms if term in lower)
+    scores["brand_alignment"] = max(0, 10 - slop_hits * 2 - (2 if text.count("!") > 4 else 0))
+    if slop_hits:
+        issues.append("AI filler or hype language needs editing.")
+
+    platform_key = (platform or "general").lower()
+    if platform_key in ("x", "twitter"):
+        scores["platform_fit"] = 10 if all(len(part) <= 280 for part in text.split("\n") if part.strip()) else 0
+    elif platform_key == "linkedin":
+        scores["platform_fit"] = 10 if 150 <= len(text) <= 3000 else 6
+    else:
+        scores["platform_fit"] = 8 if len(text) <= 5000 else 3
+    if scores["platform_fit"] < 10:
+        issues.append(f"Draft length or formatting needs review for {platform or 'the target platform'}.")
+
+    scores["clarity"] = 5 if len(re.findall(r"[.!?]", text)) >= 3 and not re.search(r"\n{4,}", text) else 3
+    scores["engagement"] = 5 if "?" in text or re.search(r"\b(comment|share|what do you think|would you)\b", lower) else 2
+    total = sum(scores.values())
+    if "unverifiable" in verdicts:
+        decision = "review"
+    elif total >= 85 and not issues:
+        decision = "pass"
+    elif total >= 65:
+        decision = "review"
+    else:
+        decision = "hold"
+    return {
+        "score": total,
+        "max_score": 100,
+        "decision": decision,
+        "auto_approval_eligible": decision == "pass",
+        "scores": scores,
+        "issues": issues,
+        "evaluated_at": now_iso(),
+    }
+
+LOGO_CATALOG = {
+    "apple": {"label": "Apple", "keywords": ("apple", "mac", "iphone", "ipad", "swift"), "asset": "brand/logos/apple.svg"},
+    "openai": {"label": "OpenAI", "keywords": ("openai", "chatgpt", "gpt-", "sora"), "asset": "brand/logos/openai.svg"},
+    "anthropic": {"label": "Anthropic", "keywords": ("anthropic", "claude"), "asset": "brand/logos/anthropic.svg"},
+    "google": {"label": "Google", "keywords": ("google", "gemini", "deepmind"), "asset": "brand/logos/google.svg"},
+    "microsoft": {"label": "Microsoft", "keywords": ("microsoft", "copilot", "azure"), "asset": "brand/logos/microsoft.svg"},
+    "nvidia": {"label": "NVIDIA", "keywords": ("nvidia", "cuda", "geforce"), "asset": "brand/logos/nvidia.svg"},
+    "meta": {"label": "Meta", "keywords": ("meta", "llama", "facebook", "instagram"), "asset": "brand/logos/meta.svg"},
+    "aws": {"label": "AWS", "keywords": ("aws", "amazon web services", "bedrock"), "asset": "brand/logos/aws.svg"},
+    "huggingface": {"label": "Hugging Face", "keywords": ("hugging face", "huggingface"), "asset": "brand/logos/huggingface.svg"},
+}
+
+def logo_overlay_plan(title: str, context: str = "", source_url: str = "") -> dict:
+    """Identify brands mentioned in verified context without inventing assets."""
+    haystack = f"{title} {context} {source_url}".lower()
+    root = Path(_ROOT)
+    requested = []
+    available = []
+    for logo_id, item in LOGO_CATALOG.items():
+        if any(keyword in haystack for keyword in item["keywords"]):
+            entry = {"id": logo_id, "label": item["label"], "asset": item["asset"]}
+            requested.append(entry)
+            if (root / item["asset"]).is_file():
+                available.append(entry)
+    return {
+        "requested": requested,
+        "available": available,
+        "instruction": (
+            "Use the supplied real logo asset(s) as a programmatic overlay. Do not draw or approximate logos."
+            if available else
+            "No approved logo asset is available. Do not generate or approximate a logo."
+        ),
+    }
+
+def build_visual_prompt(title: str, facts: str, logo_plan: dict) -> str:
+    """Build a constrained visual brief for image models."""
+    labels = ", ".join(item["label"] for item in logo_plan["available"])
+    logo_space = f"Reserve clean negative space for the real {labels} logo overlay." if labels else "Do not reserve or generate a logo."
+    return (
+        f"Create an editorial technology illustration about: {title}.\n"
+        f"Use only these verified facts as visual guidance: {facts[:900]}\n"
+        "Show one clear visual idea that helps a professional reader understand the subject. "
+        "Use a sophisticated dark editorial style with restrained emerald and cyan accents, strong focal composition, "
+        "mobile-readable contrast, and no implied event that is not in the facts. "
+        f"{logo_space} "
+        "Do not generate text, letters, numbers, headlines, product names, charts, screenshots, watermarks, or logos. "
+        "Exact headlines and approved logos will be added separately by ContentOS."
+    )
+
 def run_roundtable(provider_id: str, title: str, context: str, platform: str, tone: str = "thought_leadership", source_url: str = "", verified_block: str = "") -> dict:
     """3-Agent Consensus Pipeline: Drafter -> Fact-Checker -> Hook/Format Optimizer -> Art Director.
 
@@ -2099,30 +2498,22 @@ def run_roundtable(provider_id: str, title: str, context: str, platform: str, to
         final_post = inject_viral_hook(final_post_clean, title)
         if platform.lower() == "linkedin":
             final_post = format_for_linkedin(final_post)
-
-    # Agent 4: Art Director (Image prompt)
+    final_post = ensure_source_attribution(final_post, source_url, platform)
+    # Agent 4: Art Director. The model creates the visual concept only;
+    # ContentOS never asks it to draw factual text or brand marks.
+    logo_plan = logo_overlay_plan(title, context, source_url)
     art_sys = (
-        "You are an elite Visual Art Director creating photorealistic, modern conceptual artwork. "
-        "CRITICAL RULE: NEVER prompt generic stock photos of people staring at laptop screens or sitting in offices. "
-        "Always focus on sleek conceptual technology, system architecture, holographic schematics, or clean hardware."
+        "You are an editorial visual art director. Create credible, relevant technology artwork. "
+        "Never draw logos, readable text, fake charts, screenshots, watermarks, or invented factual details."
     )
-    art_prompt = (
-        f"Generate a visual prompt for FLUX/Draw Things to illustrate this tech story.\n"
-        f"Topic: {title}\n"
-        f"Key facts: {final_post[:250]}\n"
-        "Visual style: sleek dark-mode system architecture diagram, holographic UI schematics, glowing system nodes, "
-        "minimalist hardware/silicon macro concept, or abstract technological blueprint.\n"
-        "Lighting: cinematic studio lighting, dark obsidian palette with vivid emerald-green and cyan accents, 8k photorealistic concept render.\n"
-        "Return ONLY the 1-2 sentence image prompt."
-    )
+    art_prompt = build_visual_prompt(title, verified_block or context, logo_plan)
     image_prompt = call_ai(provider_id, art_prompt, art_sys)
-
     return {
         "final_post": final_post,
         "image_prompt": image_prompt,
-        "roundtable_log": f"Agent 1 (Drafter - {tone}) ➔ Agent 2 (Fact-Checker) ➔ Agent 3 (Hook+AntiSlop) ➔ Agent 4 (Art Director)"
+        "logo_plan": logo_plan,
+        "roundtable_log": f"Agent 1 (Drafter - {tone}) ➔ Agent 2 (Fact-Checker) ➔ Agent 3 (Hook+AntiSlop) ➔ Agent 4 (Trust-first Art Director)"
     }
-
 
 def calculate_next_optimal_slot() -> str:
     """Calculates the next optimal social posting slot (09:00, 14:00, or 18:30)."""
@@ -2294,6 +2685,23 @@ def auto_publish_scheduled_drafts() -> list[dict]:
         print(f"[ContentOS Auto-Publish Error] {e}")
     return published
 
+def _job_runner_loop() -> None:
+    """Keep durable jobs moving while the local server is running."""
+    from app.job_runner import run_once
+    worker_id = f"contentos-server:{os.getpid()}"
+    while True:
+        try:
+            worked = run_once(worker_id)
+            if not worked:
+                time.sleep(1.0)
+        except Exception as exc:
+            print(f"[ContentOS Jobs] runner error: {exc}")
+            time.sleep(2.0)
+
+def start_job_runner_daemon() -> None:
+    t = threading.Thread(target=_job_runner_loop, daemon=True, name="ContentOS-Jobs")
+    t.start()
+
 def _scheduler_loop() -> None:
     while True:
         try:
@@ -2402,57 +2810,19 @@ def calculate_next_scrape_time() -> datetime:
 
 
 def _daily_scrape_loop() -> None:
-    """Background loop that runs the content scraper at 6:30 AM daily."""
-    import subprocess as _sp
+    """Background loop that queues the content scraper at 6:30 AM daily."""
     while True:
         next_run = calculate_next_scrape_time()
         wait_seconds = (next_run - datetime.now()).total_seconds()
         if wait_seconds > 0:
             print(f"[ContentOS Daily Scraper] Next scrape scheduled for {next_run.strftime('%Y-%m-%d %H:%M')}")
             time.sleep(wait_seconds)
-        # Run the worker cycle
+        # Queue the scan durably; the job runner owns execution and retries.
         try:
-            project_root = Path(__file__).resolve().parent.parent
-            worker_path = project_root / "app" / "worker.py"
-            print(f"[ContentOS Daily Scraper] ⏰ Starting 6:30 AM content scrape...")
-            result = _sp.run(
-                [sys.executable, str(worker_path), "--once"],
-                capture_output=True, text=True, timeout=600,
-                cwd=str(project_root)
-            )
-            if result.returncode == 0:
-                print(f"[ContentOS Daily Scraper] ✅ Scrape completed successfully")
-                if NOTIFICATIONS_ENABLED and sys.platform == "darwin":
-                    try:
-                        subprocess.run(
-                            ["osascript", "-e", 'tell application "System Events" to display notification "Fresh content queued for your review" with title "ContentOS: Daily Scrape Complete" sound name "Glass"'],
-                            capture_output=True, timeout=2
-                        )
-                    except Exception:
-                        pass
-            else:
-                print(f"[ContentOS Daily Scraper] ⚠️ Scrape exited with code {result.returncode}")
-                if result.stderr:
-                    print(f"[ContentOS Daily Scraper] stderr: {result.stderr[:500]}")
-                if NOTIFICATIONS_ENABLED and sys.platform == "darwin":
-                    try:
-                        subprocess.run(
-                            ["osascript", "-e", 'tell application "System Events" to display notification "Check logs for details" with title "ContentOS: Scrape Failed" sound name "Basso"'],
-                            capture_output=True, timeout=2
-                        )
-                    except Exception:
-                        pass
+            job_id = enqueue_job("feed_scan", {"limit_per_feed": 1})
+            print(f"[ContentOS Daily Scraper] ✅ Queued feed scan job {job_id}")
         except Exception as exc:
-            print(f"[ContentOS Daily Scraper Error] {exc}")
-            if NOTIFICATIONS_ENABLED and sys.platform == "darwin":
-                try:
-                    subprocess.run(
-                        ["osascript", "-e", 'tell application "System Events" to display notification "Check logs for details" with title "ContentOS: Scrape Error" sound name "Basso"'],
-                        capture_output=True, timeout=2
-                    )
-                except Exception:
-                    pass
-        # Sleep a bit to avoid re-triggering
+            print(f"[ContentOS Daily Scraper] ⚠ Could not queue scrape: {exc}")
         time.sleep(60)
 
 
@@ -2661,6 +3031,16 @@ def format_as_carousel(title: str, post_text: str, handle: str = "@JustMeMedia")
     return slides
 
 
+def ensure_source_attribution(text: str, source_url: str, platform: str = "") -> str:
+    """Guarantee generated copy credits and links to its original source."""
+    url = (source_url or "").strip()
+    if not url.startswith(("https://", "http://")) or url in (text or ""):
+        return text
+    attributed = f"{(text or '').rstrip()}\n\nSource: {url}"
+    if (platform or "").lower() in ("x", "twitter"):
+        return format_for_x(attributed)
+    return attributed
+
 def format_for_linkedin(text: str) -> str:
     """Format post text specifically for LinkedIn:
     - LinkedIn composer does not render raw markdown bold (**text**) or italics (*text*).
@@ -2728,6 +3108,34 @@ FALLBACK_STORIES = [
 ]
 
 
+def filter_low_quality_stories(items: list[dict]) -> list[dict]:
+    """Remove commerce spam and visibly malformed headlines before discovery."""
+    blocked_phrases = (
+        "black friday", "cyber monday", "deal", "deals", "coupon", "discount",
+        "sale", "gift guide", "shopping guide", "buying guide", "best gifts",
+        "sponsored", "press release", "promo code",
+    )
+    obvious_typos = {
+        "teh", "artifical", "recieve", "generatd", "annoucement", "acquistion",
+        "availble", "compnay", "technolgy", " goverment ", " seperat ",
+    }
+    clean: list[dict] = []
+    for item in items:
+        title = re.sub(r"\s+", " ", str(item.get("title", ""))).strip()
+        lower = f" {title.lower()} "
+        if not title or not str(item.get("url", "")).strip() or any(phrase in lower for phrase in blocked_phrases):
+            continue
+        words = re.findall(r"[A-Za-z]+", title.lower())
+        if any(f" {typo} " in lower for typo in obvious_typos):
+            continue
+        if len(title) > 180 or len(words) < 3:
+            continue
+        alpha_ratio = sum(char.isalpha() for char in title) / max(len(title), 1)
+        if alpha_ratio < 0.55 or re.search(r"([!?])\1{2,}", title):
+            continue
+        clean.append({**item, "title": title})
+    return clean
+
 def fetch_rss_feed(url: str, limit: int = 8) -> list[dict]:
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; JustMeMediaContentOS/1.0)"})
@@ -2735,22 +3143,23 @@ def fetch_rss_feed(url: str, limit: int = 8) -> list[dict]:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
         items = []
-        for item in root.findall(".//item")[:limit]:
+        for item in root.findall(".//item")[:limit * 4]:
             title = item.findtext("title") or "Untitled"
             link = item.findtext("link") or ""
             desc = item.findtext("description") or ""
             clean_desc = re.sub(r"<[^>]+>", "", desc).strip()[:240]
             items.append({"title": title.strip(), "url": link.strip(), "snippet": clean_desc})
         if not items:
-            for entry in root.findall(".//{http://www.w3.org/2005/Atom}entry")[:limit]:
+            for entry in root.findall(".//{http://www.w3.org/2005/Atom}entry")[:limit * 4]:
                 title = entry.findtext("{http://www.w3.org/2005/Atom}title") or "Untitled"
                 link_el = entry.find("{http://www.w3.org/2005/Atom}link")
                 link = link_el.attrib.get("href", "") if link_el is not None else ""
                 summary = entry.findtext("{http://www.w3.org/2005/Atom}summary") or ""
                 items.append({"title": title.strip(), "url": link.strip(), "snippet": summary[:240]})
-        return filter_rejected_sources(items) if items else FALLBACK_STORIES
+        return filter_rejected_sources(filter_low_quality_stories(items[:limit])) if items else []
     except Exception:
-        return FALLBACK_STORIES
+        # Never invent a local or synthetic "original" article when a feed is unavailable.
+        return []
 
 
 def filter_rejected_sources(items: list[dict]) -> list[dict]:
@@ -3006,7 +3415,13 @@ class Handler(BaseHTTPRequestHandler):
         if not origin:
             return
         parsed = urlparse(origin)
-        if (parsed.hostname or "").lower() not in ALLOWED_HOSTNAMES:
+        hostname = (parsed.hostname or "").lower()
+        expected_port = PORT
+        try:
+            origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            origin_port = None
+        if parsed.scheme != "http" or hostname not in ALLOWED_HOSTNAMES or origin_port != expected_port:
             raise ApiError(403, f"Forbidden: cross-origin requests from {origin!r} are not allowed.")
 
     def do_GET(self):
@@ -3045,8 +3460,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(_load_html().encode("utf-8"))
                 return
 
+            if path == "/api/jobs":
+                self.send_json(list_jobs(query.get("status", [""])[0], query.get("limit", [50])[0]))
+                return
             if path == "/api/status":
-                self.send_json({"database": str(DB_PATH), "ollama": ollama_info()})
+                self.send_json({"database": str(DB_PATH), "project_root": _ROOT, "ollama": ollama_info()})
                 return
 
             if path == "/api/providers":
@@ -3054,7 +3472,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/intake":
-                feed_url = query.get("url", ["https://news.ycombinator.com/rss"])[0]
+                feed_url = query.get("url", ["https://blog.google/technology/ai/rss/"])[0]
                 try:
                     stories = fetch_rss_feed(feed_url)
                     self.send_json(stories)
@@ -3145,11 +3563,24 @@ class Handler(BaseHTTPRequestHandler):
             # Bulk operations
             if path == "/api/drafts/bulk-approve" and self.command == "POST":
                 ids = payload.get("ids", [])
+                if not isinstance(ids, list) or not all(isinstance(did, int) for did in ids):
+                    raise ApiError(400, "ids must be a list of integer draft IDs.")
                 stamp = now_iso()
+                approved_count = 0
                 with db() as conn:
                     for did in ids:
+                        row = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+                        if not row or row["status"] == "Published":
+                            continue
+                        draft = dict(row)
+                        content_hash = draft_content_hash(draft)
                         conn.execute("UPDATE drafts SET status = 'Approved', updated_at = ? WHERE id = ?", (stamp, did))
-                self.send_json({"ok": True, "count": len(ids)})
+                        conn.execute(
+                            "INSERT INTO approvals(draft_id, approved_at, platform, notes, content_hash) VALUES(?,?,?,?,?)",
+                            (did, stamp, draft["platform"], "Approved by human user (bulk)", content_hash),
+                        )
+                        approved_count += 1
+                self.send_json({"ok": True, "count": approved_count})
                 return
 
             if path == "/api/drafts/bulk-delete" and self.command == "POST":
@@ -3358,7 +3789,7 @@ class Handler(BaseHTTPRequestHandler):
                 ext = filename.rsplit(".", 1)[-1].lower()
                 content_types = {
                     "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
-                    "webp": "image/webp", "gif": "image/gif",
+                    "webp": "image/webp", "gif": "image/gif", "svg": "image/svg+xml",
                 }
                 if not filename or "/" in filename or ".." in filename or ext not in content_types:
                     self.send_error_json(400, "Invalid filename")
@@ -3419,11 +3850,23 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             query = parse_qs(parsed.query)
+            payload = _read_json_body(self)
+
+            if path.startswith("/api/jobs/") and path.endswith("/retry"):
+                job_id = int(path.split("/")[3])
+                retry_job(job_id)
+                self.send_json({"ok": True, "status": "queued"})
+                return
+            if path == "/api/jobs":
+                kind = string_field(payload, "kind")
+                job_id = enqueue_job(kind, payload.get("payload"), payload.get("max_attempts", 3), payload.get("available_at"), string_field(payload, "dedupe_key"))
+                self.send_json({"ok": True, "id": job_id}, 201)
+                return
 
             # Autopilot Batch Runner
             if path == "/api/autopilot":
                 try:
-                    feed_url = query.get("feed_url", ["https://news.ycombinator.com/rss"])[0]
+                    feed_url = query.get("feed_url", ["https://blog.google/technology/ai/rss/"])[0]
                     provider = query.get("provider", [""])[0]
                     if not provider or provider == "none":
                         provider = "groq:openai/gpt-oss-120b" if os.environ.get("GROQ_API_KEY") else "auto"
@@ -3471,13 +3914,22 @@ class Handler(BaseHTTPRequestHandler):
 
             # Approve draft
             if path.startswith("/api/drafts/") and path.endswith("/approve"):
-                draft_id = path.split("/")[3]
+                draft_id = int(path.split("/")[3])
                 stamp = now_iso()
                 with db() as conn:
+                    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+                    if not row:
+                        raise ApiError(404, "Draft not found")
+                    draft = dict(row)
+                    if draft["status"] == "Published":
+                        raise ApiError(409, "Published drafts cannot be approved again.")
+                    content_hash = draft_content_hash(draft)
                     conn.execute("UPDATE drafts SET status = 'Approved', updated_at = ? WHERE id = ?", (stamp, draft_id))
-                    conn.execute("INSERT INTO approvals(draft_id, approved_at, platform, notes) VALUES(?,?,?,?)",
-                                 (draft_id, stamp, "General", "Approved by human user"))
-                log_activity("draft_approved", "draft", int(draft_id), "Draft approved for publishing")
+                    conn.execute(
+                        "INSERT INTO approvals(draft_id, approved_at, platform, notes, content_hash) VALUES(?,?,?,?,?)",
+                        (draft_id, stamp, draft["platform"], "Approved by human user", content_hash),
+                    )
+                log_activity("draft_approved", "draft", draft_id, "Draft approved for publishing")
                 self.send_json({"ok": True, "status": "Approved"})
                 return
 
@@ -3487,13 +3939,7 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = now_iso()
                 # Fetch the draft to call the real platform adapter
                 with db() as conn:
-                    row = conn.execute(
-                        "SELECT * FROM drafts WHERE id = ?", (draft_id,)
-                    ).fetchone()
-                if not row:
-                    self.send_error_json(404, "Draft not found")
-                    return
-                d = dict(row)
+                    d = _require_approved_draft(conn, draft_id)
                 result = platform_publish(
                     draft_id=draft_id,
                     title=d.get("title", ""),
@@ -3534,10 +3980,7 @@ class Handler(BaseHTTPRequestHandler):
                 draft_id = int(path.split("/")[3])
                 stamp = now_iso()
                 with db() as conn:
-                    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
-                    if not row:
-                        self.send_error_json(404, "Draft not found")
-                        return
+                    _require_approved_draft(conn, draft_id)
                     conn.execute(
                         """UPDATE drafts
                            SET status = 'Published',
@@ -3549,32 +3992,6 @@ class Handler(BaseHTTPRequestHandler):
                 log_activity("draft_marked_published", "draft", draft_id, "Manually marked as published")
                 self.send_json({"ok": True, "status": "Published"})
                 return
-
-            # Read request body
-            length_hdr = self.headers.get("Content-Length")
-            if length_hdr is None:
-                raise ApiError(411, "Length Required: Content-Length header is mandatory.")
-            try:
-                length = int(length_hdr)
-            except ValueError:
-                raise ApiError(400, f"Invalid Content-Length: {length_hdr!r}.") from None
-
-            if length < 0:
-                raise ApiError(400, "Content-Length must be non-negative.")
-            if length > MAX_BODY_BYTES:
-                raise ApiError(413, f"Payload Too Large: {length} bytes exceeds {MAX_BODY_BYTES} byte limit.")
-
-            raw_body = self.rfile.read(length)
-            if len(raw_body) != length:
-                raise ApiError(400, "Client closed connection before sending the full payload.")
-
-            try:
-                payload = json.loads(raw_body.decode("utf-8")) if length > 0 else {}
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ApiError(400, f"Malformed JSON: {exc}.") from None
-
-            if not isinstance(payload, dict):
-                raise ApiError(400, "JSON payload must be an object.")
 
             # Reject / dismiss a source article so it stops appearing in the feed
             if path == "/api/reject-source":
@@ -3661,9 +4078,9 @@ class Handler(BaseHTTPRequestHandler):
                             (int(draft_id), next_v, current["title"], current["body"], current["body_html"], current["platform"], current["image_prompt"], current["tags"], stamp)
                         )
                     if tags:
-                        conn.execute("UPDATE drafts SET body = ?, body_html = '', tags = ?, updated_at = ? WHERE id = ?", (body_text, tags, stamp, draft_id))
+                        conn.execute("UPDATE drafts SET body = ?, body_html = '', tags = ?, status = 'Draft', scheduled_for = '', auto_publish = 0, publish_error = '', updated_at = ? WHERE id = ?", (body_text, tags, stamp, draft_id))
                     else:
-                        conn.execute("UPDATE drafts SET body = ?, body_html = '', updated_at = ? WHERE id = ?", (body_text, stamp, draft_id))
+                        conn.execute("UPDATE drafts SET body = ?, body_html = '', status = 'Draft', scheduled_for = '', auto_publish = 0, publish_error = '', updated_at = ? WHERE id = ?", (body_text, stamp, draft_id))
                 log_activity("draft_updated", "draft", int(draft_id), f"Updated draft body ({len(body_text)} chars)")
                 self.send_json({"ok": True, "body": body_text})
                 return
@@ -3692,6 +4109,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "slides": slides, "count": len(slides)})
                 return
 
+            if path == "/api/compose-image":
+                result = compose_branded_image(
+                    string_field(payload, "filename"),
+                    string_field(payload, "headline"),
+                    string_field(payload, "logo_id"),
+                    string_field(payload, "source_label"),
+                    string_field(payload, "source_url"),
+                )
+                if not result.get("ok"):
+                    raise ApiError(400, result.get("error", "Could not compose image."))
+                self.send_json(result)
+                return
             # Phase C: Local image generation via Draw Things
             if path == "/api/generate-image":
                 prompt = string_field(payload, "prompt")
@@ -3899,6 +4328,9 @@ class Handler(BaseHTTPRequestHandler):
                     context = deep_text if deep_text and not deep_text.startswith("(") else (snippet or title)
 
                 res = run_roundtable(provider, title, context, platform, tone=tone, source_url=url, verified_block=verified_block)
+                quality_report = evaluate_draft_quality(title, res["final_post"], platform, url, verification_report)
+                verification_report["quality"] = quality_report
+                verification_report["visual"] = {"logo_plan": res.get("logo_plan", {})}
                 
                 media_url = ""
                 if draw_things_available() or os.environ.get("OPENAI_API_KEY") or os.environ.get("STABILITY_API_KEY") or os.environ.get("REPLICATE_API_TOKEN"):
@@ -3906,6 +4338,13 @@ class Handler(BaseHTTPRequestHandler):
                         img_res = generate_image(res["image_prompt"], width=1024, height=576, steps=20)
                         if img_res.get("ok") and img_res.get("filename"):
                             media_url = f"/api/media/{img_res['filename']}"
+                            available_logos = (res.get("logo_plan") or {}).get("available") or []
+                            if available_logos:
+                                composed = compose_branded_image(
+                                    img_res["filename"], title, available_logos[0]["id"], available_logos[0].get("label", ""), url
+                                )
+                                if composed.get("ok"):
+                                    media_url = composed["url"]
                     except Exception:
                         media_url = ""
                 
@@ -3998,10 +4437,10 @@ class Handler(BaseHTTPRequestHandler):
                             (draft_id, next_v, current["title"], current["body"], current["body_html"], current["platform"], current["image_prompt"], current["tags"], stamp)
                         )
                     if isinstance(body_html, str):
-                        conn.execute("UPDATE drafts SET title=?, body=?, body_html=?, platform=?, tags=?, image_prompt=?, media_url=?, updated_at=? WHERE id=?",
+                        conn.execute("UPDATE drafts SET title=?, body=?, body_html=?, platform=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
                                      (payload["title"], payload["body"], body_html, payload["platform"], payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
                     else:
-                        conn.execute("UPDATE drafts SET title=?, body=?, platform=?, tags=?, image_prompt=?, media_url=?, updated_at=? WHERE id=?",
+                        conn.execute("UPDATE drafts SET title=?, body=?, platform=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
                                      (payload["title"], payload["body"], payload["platform"], payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
                 self.send_json({"ok": True})
                 return
@@ -4197,11 +4636,24 @@ class Handler(BaseHTTPRequestHandler):
             # Bulk operations
             if path == "/api/drafts/bulk-approve" and self.command == "POST":
                 ids = payload.get("ids", [])
+                if not isinstance(ids, list) or not all(isinstance(did, int) for did in ids):
+                    raise ApiError(400, "ids must be a list of integer draft IDs.")
                 stamp = now_iso()
+                approved_count = 0
                 with db() as conn:
                     for did in ids:
+                        row = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+                        if not row or row["status"] == "Published":
+                            continue
+                        draft = dict(row)
+                        content_hash = draft_content_hash(draft)
                         conn.execute("UPDATE drafts SET status = 'Approved', updated_at = ? WHERE id = ?", (stamp, did))
-                self.send_json({"ok": True, "count": len(ids)})
+                        conn.execute(
+                            "INSERT INTO approvals(draft_id, approved_at, platform, notes, content_hash) VALUES(?,?,?,?,?)",
+                            (did, stamp, draft["platform"], "Approved by human user (bulk)", content_hash),
+                        )
+                        approved_count += 1
+                self.send_json({"ok": True, "count": approved_count})
                 return
 
             if path == "/api/drafts/bulk-delete" and self.command == "POST":
@@ -4482,6 +4934,7 @@ def main():
     if NOTIFICATIONS_ENABLED:
         start_scheduler_daemon()
     start_daily_scrape_daemon()
+    start_job_runner_daemon()
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:

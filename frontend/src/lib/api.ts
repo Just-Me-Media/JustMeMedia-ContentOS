@@ -20,7 +20,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  getStatus: () => request<{ database: string; ollama: unknown }>('/api/status'),
+  getJobs: (status = '', limit = 100) => request<import('./types').Job[]>(`/api/jobs?status=${encodeURIComponent(status)}&limit=${limit}`),
+  retryJob: (id: number) => request<{ ok: boolean; status: string }>(`/api/jobs/${id}/retry`, { method: 'POST' }),
   getProviders: () => request<{ providers: Array<{ id: string; name: string }> }>('/api/providers'),
   checkUpdate: () => request<{ ok: boolean; current_version: string; latest_version: string; up_to_date: boolean; changelog?: string[]; download_url?: string; note?: string }>('/api/update'),
 
@@ -77,6 +78,10 @@ export const api = {
     request<import('./types').ImageResult>('/api/generate-image', {
       method: 'POST',
       body: JSON.stringify({ prompt, negative_prompt: negativePrompt, width, height, steps })
+    }),
+  composeImage: (filename: string, headline: string, logoId: string, sourceLabel?: string, sourceUrl?: string) =>
+    request<{ ok: boolean; filename: string; url: string }>('/api/compose-image', {
+      method: 'POST', body: JSON.stringify({ filename, headline, logo_id: logoId, source_label: sourceLabel, source_url: sourceUrl }),
     }),
   openMedia: (filename: string) =>
     request<{ ok: boolean }>('/api/open-media', { method: 'POST', body: JSON.stringify({ filename }) }),

@@ -8,7 +8,8 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from app.server import (
     db, DB_PATH, now_iso, ALLOWED_HOSTNAMES,
-    string_field, ApiError
+    string_field, ApiError, draft_content_hash, _require_approved_draft, evaluate_draft_quality, filter_low_quality_stories,
+    enqueue_job, claim_job, complete_job, fail_job, list_jobs, retry_job, logo_overlay_plan, ensure_source_attribution,
 )
 import app.server as s
 from contextlib import contextmanager
@@ -1092,6 +1093,142 @@ class TestDeepVerification(unittest.TestCase):
         self.assertIn("=== VERIFIED ===", seen[0])
         self.assertIn("USE 20B not 120B", seen[0])
 
+
+
+class TestApprovalSafety(unittest.TestCase):
+    def test_approval_is_bound_to_current_content(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "contentos.db"
+            try:
+                stamp = now_iso()
+                with db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO drafts(title, body, platform, status, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+                        ("Approval test", "Original", "LinkedIn", "Approved", stamp, stamp),
+                    )
+                    draft_id = cur.lastrowid
+                    draft = dict(conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone())
+                    conn.execute(
+                        "INSERT INTO approvals(draft_id, approved_at, platform, notes, content_hash) VALUES(?,?,?,?,?)",
+                        (draft_id, stamp, draft["platform"], "test", draft_content_hash(draft)),
+                    )
+                    _require_approved_draft(conn, draft_id)
+                    conn.execute("UPDATE drafts SET body = ? WHERE id = ?", ("Changed", draft_id))
+                    with self.assertRaises(ApiError) as cm:
+                        _require_approved_draft(conn, draft_id)
+                    self.assertEqual(cm.exception.status, 409)
+            finally:
+                s.DB_PATH = orig
+
+    def test_unapproved_draft_cannot_publish(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "contentos.db"
+            try:
+                stamp = now_iso()
+                with db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO drafts(title, body, platform, status, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+                        ("Unapproved", "Body", "LinkedIn", "Draft", stamp, stamp),
+                    )
+                    with self.assertRaises(ApiError) as cm:
+                        _require_approved_draft(conn, cur.lastrowid)
+                    self.assertEqual(cm.exception.status, 409)
+            finally:
+                s.DB_PATH = orig
+
+    def test_quality_gate_holds_unverified_claims(self):
+        report = evaluate_draft_quality(
+            "A useful technology update",
+            "Here is what this means for your team. What do you think? " * 12,
+            "LinkedIn",
+            "https://example.com/story",
+            {"ok": True, "facts": [{"verdict": "unverifiable"}]},
+        )
+        self.assertEqual(report["decision"], "review")
+        self.assertFalse(report["auto_approval_eligible"])
+        self.assertTrue(any("unverifiable" in issue for issue in report["issues"]))
+
+    def test_quality_gate_flags_missing_verification(self):
+        report = evaluate_draft_quality(
+            "A technology update",
+            "This is a short draft for your team. What do you think?",
+            "LinkedIn",
+            "https://example.com/story",
+            {},
+        )
+        self.assertIn(report["decision"], ("review", "hold"))
+        self.assertFalse(report["auto_approval_eligible"])
+        self.assertTrue(any("verification" in issue for issue in report["issues"]))
+
+    def test_story_filter_removes_commerce_and_malformed_headlines(self):
+        items = [
+            {"title": "Black Friday AI laptop deals", "url": "https://example.com/1"},
+            {"title": "Artifical inteligence annoucement!!!", "url": "https://example.com/2"},
+            {"title": "OpenAI publishes a technical safety report", "url": "https://example.com/3"},
+        ]
+        filtered = filter_low_quality_stories(items)
+        self.assertEqual([item["url"] for item in filtered], ["https://example.com/3"])
+
+    def test_rss_failure_does_not_create_fake_original_links(self):
+        import app.server as srv
+        original = srv.urllib.request.urlopen
+        srv.urllib.request.urlopen = lambda *args, **kwargs: (_ for _ in ()).throw(OSError("offline"))
+        try:
+            self.assertEqual(srv.fetch_rss_feed("https://example.com/feed.xml"), [])
+        finally:
+            srv.urllib.request.urlopen = original
+
+    def test_durable_job_claim_complete_and_list(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "contentos.db"
+            try:
+                job_id = enqueue_job("feed_scan", {"limit_per_feed": 2})
+                enqueue_job("research", {"url": "https://example.com"})
+                claimed = claim_job("test-worker", kinds=["research"])
+                research_job_id = claimed["id"]
+                self.assertEqual(claimed["kind"], "research")
+                complete_job(claimed["id"], {"ok": True})
+                claimed = claim_job("test-worker", kinds=["feed_scan"])
+                self.assertEqual(claimed["id"], job_id)
+                self.assertEqual(claimed["status"], "running")
+                self.assertEqual(claimed["payload"]["limit_per_feed"], 2)
+                self.assertIsNone(claim_job("second-worker"))
+                complete_job(job_id, {"drafts_created": 1})
+                jobs = list_jobs("completed")
+                self.assertEqual(jobs[0]["id"], research_job_id)
+                self.assertTrue(json.loads(jobs[0]["result_json"])["ok"])
+            finally:
+                s.DB_PATH = orig
+
+    def test_failed_job_retries_then_fails(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "contentos.db"
+            try:
+                job_id = enqueue_job("feed_scan", {}, max_attempts=1)
+                claimed = claim_job("test-worker")
+                self.assertEqual(claimed["id"], job_id)
+                fail_job(job_id, "provider unavailable")
+                jobs = list_jobs("failed")
+                self.assertEqual(jobs[0]["error"], "provider unavailable")
+                retry_job(job_id)
+                self.assertEqual(list_jobs("queued")[0]["id"], job_id)
+            finally:
+                s.DB_PATH = orig
+
+    def test_logo_plan_never_falls_back_to_generated_marks(self):
+        plan = logo_overlay_plan("OpenAI releases a new model", "OpenAI and NVIDIA research", "https://openai.com/news/example")
+        self.assertTrue(any(item["id"] == "openai" for item in plan["requested"]))
+        self.assertIn("Do not generate or approximate a logo", plan["instruction"])
+
+    def test_generated_copy_always_includes_source_link(self):
+        url = "https://example.com/original-story"
+        attributed = ensure_source_attribution("A grounded post.", url, "LinkedIn")
+        self.assertIn(f"Source: {url}", attributed)
+        self.assertEqual(ensure_source_attribution(attributed, url, "LinkedIn"), attributed)
 
 if __name__ == "__main__":
     unittest.main()

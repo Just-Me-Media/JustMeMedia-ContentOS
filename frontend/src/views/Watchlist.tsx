@@ -8,16 +8,27 @@ import type { WatchlistItem } from '../lib/types';
 const DEFAULT_CATEGORIES = ['Tech News', 'AI', 'Official', 'Aggregators', 'Research', 'Other'];
 
 const PRESET_FEEDS = [
-  { label: 'TechCrunch — Breaking News', url: 'https://techcrunch.com/feed/', category: 'Tech News' },
-  { label: 'The Verge — Gadgets & Culture', url: 'https://www.theverge.com/rss/index.xml', category: 'Tech News' },
-  { label: 'WIRED — Deep Tech & Science', url: 'https://www.wired.com/feed/rss', category: 'Tech News' },
-  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', category: 'Tech News' },
-  { label: 'Hacker News', url: 'https://news.ycombinator.com/rss', category: 'Aggregators' },
-  { label: 'Techmeme', url: 'https://www.techmeme.com/feed.xml', category: 'Aggregators' },
-  { label: 'MIT Technology Review — AI', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', category: 'AI' },
   { label: 'Apple Developer News', url: 'https://developer.apple.com/news/rss/news.rss', category: 'Official' },
+  { label: 'Apple Newsroom', url: 'https://www.apple.com/newsroom/rss-feed.rss', category: 'Official' },
   { label: 'Google AI Blog', url: 'https://blog.google/technology/ai/rss/', category: 'Official' },
   { label: 'OpenAI News', url: 'https://openai.com/news/rss.xml', category: 'AI' },
+  { label: 'Microsoft AI Blog', url: 'https://blogs.microsoft.com/ai/feed/', category: 'Official' },
+  { label: 'Apple Machine Learning Research', url: 'https://machinelearning.apple.com/rss.xml', category: 'Research' },
+  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', category: 'Technical Reporting' },
+  { label: 'MIT Technology Review — AI', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', category: 'Research' },
+  { label: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss', category: 'Research' },
+  { label: 'Nature — Machine Learning', url: 'https://www.nature.com/subjects/machine-learning.rss', category: 'Research' },
+  { label: 'AWS Machine Learning Blog', url: 'https://aws.amazon.com/blogs/machine-learning/feed/', category: 'Technical Reporting' },
+  { label: 'NVIDIA Developer Blog', url: 'https://developer.nvidia.com/blog/feed/', category: 'Technical Reporting' },
+  { label: 'Hugging Face Blog', url: 'https://huggingface.co/blog/feed.xml', category: 'Open Source AI' },
+  { label: 'Google Research', url: 'https://research.google/blog/rss/', category: 'Research' },
+  { label: 'Meta Engineering', url: 'https://engineering.fb.com/feed/', category: 'Engineering' },
+  { label: 'InfoQ AI & Machine Learning', url: 'https://feed.infoq.com/ai-ml', category: 'Engineering' },
+  { label: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/', category: 'Security' },
+  { label: 'Schneier on Security', url: 'https://www.schneier.com/feed/atom/', category: 'Security' },
+  { label: 'WIRED — AI', url: 'https://www.wired.com/feed/tag/ai/latest/rss', category: 'Reporting' },
+  { label: 'The Verge — AI', url: 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', category: 'Reporting' },
+  { label: 'TechCrunch — AI', url: 'https://techcrunch.com/category/artificial-intelligence/feed/', category: 'Reporting' },
 ];
 
 export default function Watchlist() {

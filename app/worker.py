@@ -29,35 +29,36 @@ from app.server import (
     run_roundtable, get_available_providers
 )
 
-# Verified primary sources — checked live 2026-11-10
-# Updated: 2026-11-11 — Added top tech news sites (TechCrunch, The Verge, WIRED, Ars Technica, CNET, Techmeme)
+# Curated primary and technical sources. General shopping/news aggregators are
+# intentionally excluded because they produce high-volume, low-signal stories.
 DEFAULT_FEEDS = [
-    # 🍎 Apple official
+    # Official sources
     "https://developer.apple.com/news/rss/news.rss",
     "https://www.apple.com/newsroom/rss-feed.rss",
-    # 🔵 Google official
     "https://blog.google/technology/ai/rss/",
-    "https://blog.google/rss/",
-    # 🤖 AI Labs (via TechCrunch tag feeds — most reliable)
     "https://openai.com/news/rss.xml",
-    "https://techcrunch.com/tag/anthropic/feed/",
-    "https://techcrunch.com/tag/deepseek/feed/",
-    "https://techcrunch.com/tag/xai/feed/",
-    "https://techcrunch.com/tag/meta-ai/feed/",
-    "https://techcrunch.com/tag/microsoft-ai/feed/",
-    # 📰 Top Tech News Sites (curated from Google search)
-    "https://techcrunch.com/category/artificial-intelligence/feed/",       # Startups, VC, breaking news
-    "https://techcrunch.com/feed/",                                       # TechCrunch general
-    "https://www.theverge.com/rss/index.xml",                             # General tech, gadgets, culture
-    "https://www.wired.com/feed/rss",                                     # Deep tech, science, cyber-culture
-    "https://feeds.arstechnica.com/arstechnica/index",                    # Software, security, power users
-    "https://www.cnet.com/rss/all/",                                      # Consumer advice, reviews
-    "https://www.techmeme.com/feed.xml",                                  # Real-time tech news aggregator
-    # 📰 Tech & AI aggregators
+    "https://blogs.microsoft.com/ai/feed/",
+    "https://machinelearning.apple.com/rss.xml",
+    # Technical and research reporting
+    "https://feeds.arstechnica.com/arstechnica/index",
     "https://www.technologyreview.com/topic/artificial-intelligence/feed/",
-    "https://news.ycombinator.com/rss",
-    "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml",
-    "https://hnrss.org/frontpage",
+    "https://spectrum.ieee.org/feeds/feed.rss",
+    "https://www.nature.com/subjects/machine-learning.rss",
+    "https://aws.amazon.com/blogs/machine-learning/feed/",
+    "https://developer.nvidia.com/blog/feed/",
+    "https://huggingface.co/blog/feed.xml",
+    "https://research.google/blog/rss/",
+    "https://engineering.fb.com/feed/",
+    "https://feed.infoq.com/ai-ml",
+    # Security and infrastructure reporting
+    "https://krebsonsecurity.com/feed/",
+    "https://www.schneier.com/feed/atom/",
+    "https://www.bleepingcomputer.com/feed/",
+    "https://www.darkreading.com/rss.xml",
+    # Scoped, independent technology reporting
+    "https://www.wired.com/feed/tag/ai/latest/rss",
+    "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    "https://techcrunch.com/category/artificial-intelligence/feed/",
 ]
 
 

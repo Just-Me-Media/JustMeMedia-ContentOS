@@ -32,10 +32,20 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-# If the server is not responding, start it via a LaunchAgent so it survives
-# this launcher exiting. Plain nohup/& inherits the app's process group and is
-# killed by launchd; `launchctl submit` ties the job to the submitting process.
-if ! curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
+# If the server is not responding, or belongs to an older/moved project copy,
+# replace it with the server from this launcher’s project path.
+server_is_current() {
+  status_payload="$(curl -fsS --max-time 2 "$URL/api/status" 2>/dev/null || true)"
+  printf '%s' "$status_payload" | grep -F '"project_root": "'"$PROJECT_PATH"'"' >/dev/null 2>&1
+}
+if ! server_is_current; then
+  if curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
+    log "Stopping server from a different or stale project path"
+    for pid in $(lsof -ti :8765 2>/dev/null || true); do
+      kill "$pid" 2>/dev/null || true
+    done
+    sleep 0.75
+  fi
   log "Installing LaunchAgent for server"
   PLIST_DIR="$HOME/Library/LaunchAgents"
   PLIST="$PLIST_DIR/com.justmemedia.contentos.plist"

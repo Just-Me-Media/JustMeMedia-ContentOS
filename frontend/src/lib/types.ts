@@ -42,6 +42,23 @@ export interface SourceItem {
   snippet: string;
 }
 
+export interface Job {
+  id: number;
+  kind: string;
+  dedupe_key: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  payload: Record<string, unknown>;
+  result_json: string;
+  attempts: number;
+  max_attempts: number;
+  available_at: string;
+  locked_at: string;
+  started_at: string;
+  completed_at: string;
+  error: string;
+  created_at: string;
+  updated_at: string;
+}
 export interface DashboardStats {
   total: number;
   active: number;
