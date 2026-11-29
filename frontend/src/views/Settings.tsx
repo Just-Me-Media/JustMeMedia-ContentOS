@@ -32,6 +32,9 @@ const CREDENTIAL_FIELDS: Record<string, CredentialField[]> = {
   replicate: [
     { key: 'REPLICATE_API_TOKEN', label: 'Replicate API Token', placeholder: 'r8_...', help: 'https://replicate.com', sensitive: true },
   ],
+  gemini: [
+    { key: 'GEMINI_API_KEY', label: 'Gemini API Key', placeholder: 'AIza...', help: 'https://aistudio.google.com/app/apikey', sensitive: true },
+  ],
 };
 
 export default function Settings() {
@@ -191,16 +194,16 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                 <Key size={14} /> Image Generation
               </h2>
               <p className="text-[13px] text-sub mb-4 leading-relaxed">
-                Add API keys for cloud image generation (DALL-E 3, Stability AI, Replicate). 
+                Add API keys for cloud image generation (Gemini, DALL-E 3, Stability AI, Replicate).
                 Otherwise, ContentOS will use your local Draw Things installation.
               </p>
               
               <div className="space-y-4">
-                {(['openai', 'stability', 'replicate'] as const).map((provider) => (
+                {(['openai', 'gemini', 'stability', 'replicate'] as const).map((provider) => (
                   <div key={provider} className="border border-edge rounded-lg p-3">
                     <div className="flex items-center justify-between mb-2">
                       <h3 className="text-[13px] font-medium text-ink capitalize">
-                        {provider === 'replicate' ? 'Replicate (FLUX)' : provider}
+                        {provider === 'replicate' ? 'Replicate (FLUX)' : provider === 'gemini' ? 'Google Gemini (Nano Banana)' : provider}
                       </h3>
                       {CREDENTIAL_FIELDS[provider][0].help && (
                         <a
