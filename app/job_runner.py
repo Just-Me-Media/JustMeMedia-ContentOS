@@ -41,7 +41,8 @@ def _queue_feed_scan(payload: dict) -> dict:
     from app.worker import get_active_feeds, is_url_already_processed
     queued = 0
     seen: set[str] = set()
-    for feed_url in get_active_feeds():
+    feed_urls = [str(payload["feed_url"])] if payload.get("feed_url") else get_active_feeds()
+    for feed_url in feed_urls:
         try:
             stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)) + 2)
             filtered_stories = filter_low_quality_stories(stories)
@@ -65,7 +66,7 @@ def _queue_feed_scan(payload: dict) -> dict:
             record_source_health(feed_url, len(stories), filtered_count, deduped_count, feed_queued)
         except Exception as exc:
             record_source_health(feed_url, error=str(exc))
-    return {"research_jobs_queued": queued, "feeds_scanned": len(get_active_feeds())}
+    return {"research_jobs_queued": queued, "feeds_scanned": len(feed_urls)}
 
 
 def _run_research(payload: dict, parent_job_id: int) -> dict:
