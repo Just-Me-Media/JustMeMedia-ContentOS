@@ -177,7 +177,7 @@ def _run_image_generation(payload: dict, parent_job_id: int) -> dict:
         raise ValueError(f"Draft {draft_id} was not found")
     if row["media_url"]:
         return {"draft_id": draft_id, "skipped": True, "reason": "image already exists"}
-    if not (draw_things_available() or os.environ.get("OPENAI_API_KEY") or os.environ.get("STABILITY_API_KEY") or os.environ.get("REPLICATE_API_TOKEN")):
+    if not (draw_things_available() or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("STABILITY_API_KEY") or os.environ.get("REPLICATE_API_TOKEN")):
         return {"draft_id": draft_id, "skipped": True, "reason": "no image provider configured"}
     image = generate_image(row["image_prompt"], width=1024, height=576, steps=20)
     if not image.get("ok") or not image.get("filename"):

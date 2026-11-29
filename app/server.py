@@ -1091,6 +1091,40 @@ def _save_image_b64(b64_data: str, filename: str) -> str:
     return filename
 
 
+def generate_gemini_image(prompt: str, width: int = 1024, height: int = 576) -> dict:
+    """Generate an image through Gemini's native image-generation API."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {"ok": False, "error": "GEMINI_API_KEY not set."}
+    model = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe=':')}:generateContent?key={urllib.parse.quote(api_key)}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt[:4000]}]}],
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+    }
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for candidate in data.get("candidates", []):
+            for part in (candidate.get("content", {}) or {}).get("parts", []):
+                inline = part.get("inlineData") or part.get("inline_data") or {}
+                image_b64 = inline.get("data", "")
+                if image_b64:
+                    filename = f"gen_gemini_{now_iso()[:19].replace(':', '-').replace('T', '_')}.png"
+                    _save_image_b64(image_b64, filename)
+                    return {"ok": True, "filename": filename, "b64": image_b64, "provider": "gemini", "model": model}
+        return {"ok": False, "error": "Gemini returned no image data."}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")[:500]
+        return {"ok": False, "error": f"Gemini image error HTTP {exc.code}: {body}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"Gemini image error: {exc}"}
+
 def generate_openai_image(prompt: str, width: int = 1024, height: int = 576) -> dict:
     """Generate an image via OpenAI DALL-E 3."""
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -1275,6 +1309,8 @@ def generate_image(prompt: str, negative_prompt: str = "", width: int = 1024,
     if provider == "drawthings":
         return generate_local_image(prompt, negative_prompt, width, height, steps)
 
+    if provider == "gemini":
+        return generate_gemini_image(prompt, width, height)
     if provider == "openai":
         return generate_openai_image(prompt, width, height)
 
@@ -1284,7 +1320,12 @@ def generate_image(prompt: str, negative_prompt: str = "", width: int = 1024,
     if provider == "replicate":
         return generate_replicate_image(prompt, width, height)
 
-    # Auto: try Draw Things first, then cloud providers
+    # Auto: Gemini first for high-quality text and story-specific layouts.
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        gemini_result = generate_gemini_image(prompt, width, height)
+        if gemini_result.get("ok"):
+            return gemini_result
+    # Then try Draw Things locally, followed by cloud fallbacks.
     draw_result = None
     if draw_things_available():
         draw_result = generate_local_image(prompt, negative_prompt, width, height, steps)
@@ -3951,6 +3992,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     providers.append({"id": "drawthings", "name": "Draw Things (local)", "available": False})
                 for pid, name, key in [
+                    ("gemini", "Google Gemini (Nano Banana)", "GEMINI_API_KEY"),
                     ("openai", "OpenAI DALL-E 3", "OPENAI_API_KEY"),
                     ("stability", "Stability AI", "STABILITY_API_KEY"),
                     ("replicate", "Replicate (FLUX)", "REPLICATE_API_TOKEN"),
