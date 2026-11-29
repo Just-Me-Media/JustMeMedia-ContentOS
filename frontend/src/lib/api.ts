@@ -21,6 +21,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   getJobs: (status = '', limit = 100) => request<import('./types').Job[]>(`/api/jobs?status=${encodeURIComponent(status)}&limit=${limit}`),
+  getCredentialStatus: () => request<{ ok: boolean; configured: Record<string, boolean> }>('/api/credential-status'),
+  saveCredential: (key: string, value: string) => request<{ ok: boolean; configured: Record<string, boolean> }>('/api/credentials', { method: 'POST', body: JSON.stringify({ key, value }) }),
   retryJob: (id: number) => request<{ ok: boolean; status: string }>(`/api/jobs/${id}/retry`, { method: 'POST' }),
   getProviders: () => request<{ providers: Array<{ id: string; name: string }> }>('/api/providers'),
   checkUpdate: () => request<{ ok: boolean; current_version: string; latest_version: string; up_to_date: boolean; changelog?: string[]; download_url?: string; note?: string }>('/api/update'),

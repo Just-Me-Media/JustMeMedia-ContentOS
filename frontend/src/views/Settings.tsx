@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { 
   Settings as SettingsIcon, Shield, Database, Moon, Shuffle, 
-  RefreshCw, Loader2, CheckCircle, AlertCircle, Key, UserCheck,
+  RefreshCw, Loader2, CheckCircle, AlertCircle, Key, UserCheck, Save,
   Mail, ExternalLink, Copy
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -45,6 +45,8 @@ export default function Settings() {
     note?: string;
   }>({ ok: true, current_version: '1.0.0', latest_version: '1.0.0', up_to_date: true });
   const [checking, setChecking] = useState(false);
+  const [credentialStatus, setCredentialStatus] = useState<Record<string, boolean>>({});
+  const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<'update' | 'security' | 'accounts' | 'storage' | 'appearance'>('accounts');
   const { toast } = useToast();
 
@@ -65,7 +67,22 @@ export default function Settings() {
     }
   };
 
-  useEffect(() => { checkForUpdate(); }, []);
+  useEffect(() => {
+    checkForUpdate();
+    api.getCredentialStatus().then((data) => setCredentialStatus(data.configured || {})).catch(() => {});
+  }, []);
+  const saveCredential = async (key: string) => {
+    const value = (credentialValues[key] || '').trim();
+    if (!value) { toast('Enter a key before saving', 'error'); return; }
+    try {
+      const data = await api.saveCredential(key, value);
+      setCredentialStatus(data.configured || {});
+      setCredentialValues((prev) => ({ ...prev, [key]: '' }));
+      toast('Credential saved securely', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not save credential', 'error');
+    }
+  };
 
   const copyCredentials = (provider: string) => {
     const lines = CREDENTIAL_FIELDS[provider as keyof typeof CREDENTIAL_FIELDS]
@@ -200,6 +217,26 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                       <pre className="text-[11px] text-ink font-mono whitespace-pre-wrap">
 {`${CREDENTIAL_FIELDS[provider][0].key}=<your_api_key>`}
                       </pre>
+                    </div>
+                    <div className="flex gap-2 mb-2">
+                      <input
+                        type="password"
+                        value={credentialValues[CREDENTIAL_FIELDS[provider][0].key] || ''}
+                        onChange={(e) => setCredentialValues((prev) => ({ ...prev, [CREDENTIAL_FIELDS[provider][0].key]: e.target.value }))}
+                        placeholder={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Credential already saved — enter to replace' : 'Paste API key'}
+                        className="flex-1 rounded-lg border border-edge bg-surface px-3 py-2 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveCredential(CREDENTIAL_FIELDS[provider][0].key)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-2 text-[12px] font-semibold hover:bg-brand-600"
+                      >
+                        <Save size={13} /> Save
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-sub mb-2">
+                      Status: <span className={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'text-emerald-600 font-semibold' : 'text-faint'}>{credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Configured' : 'Not configured'}</span>
                     </div>
                     <button
                       onClick={() => copyCredentials(provider)}

@@ -62,6 +62,10 @@ if ! server_is_current; then
     <string>$PROJECT_PATH/app/server.py</string>
   </array>
   <key>WorkingDirectory</key><string>$PROJECT_PATH</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CONTENTOS_LOAD_KEYS</key><string>1</string>
+  </dict>
   <key>StandardOutPath</key><string>$LOG_DIR/server.stdout.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/server.stderr.log</string>
   <key>RunAtLoad</key><true/>

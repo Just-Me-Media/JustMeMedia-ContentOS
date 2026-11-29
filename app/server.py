@@ -109,6 +109,46 @@ def _load_env_fallback() -> None:
 
 _load_env_fallback()
 
+_SECURE_KEY_NAMES = frozenset(_ENV_KEY_FALLBACK | {
+    "CONTENTOS_LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN",
+    "CONTENTOS_YOUTUBE_API_KEY", "YOUTUBE_API_KEY", "GOOGLE_API_KEY",
+    "CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN", "FACEBOOK_PAGE_ACCESS_TOKEN",
+    "CONTENTOS_GITHUB_TOKEN", "GITHUB_TOKEN",
+})
+
+def save_secure_key(key: str, value: str) -> None:
+    """Store an allowlisted credential in ~/.secure_keys/.env without logging it."""
+    key = key.strip()
+    if key not in _SECURE_KEY_NAMES:
+        raise ApiError(400, "Unsupported credential name.")
+    value = value.strip()
+    if not value or "\n" in value or "\r" in value:
+        raise ApiError(400, "Credential value is empty or contains an invalid line break.")
+    secure_dir = Path.home() / ".secure_keys"
+    secure_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    secure_file = secure_dir / ".env"
+    lines = secure_file.read_text(encoding="utf-8").splitlines() if secure_file.exists() else []
+    replacement = f"{key}={value}"
+    found = False
+    output = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            existing_key = stripped.partition("=")[0].strip().removeprefix("export ").strip()
+            if existing_key == key:
+                output.append(replacement)
+                found = True
+                continue
+        output.append(line)
+    if not found:
+        output.append(replacement)
+    secure_file.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
+    os.chmod(secure_dir, 0o700)
+    os.chmod(secure_file, 0o600)
+    os.environ[key] = value
+
+def credential_status() -> dict[str, bool]:
+    return {key: bool(os.environ.get(key, "").strip()) for key in sorted(_SECURE_KEY_NAMES)}
 
 def _env_port() -> int:
     raw = os.environ.get("CONTENTOS_PORT", "8765")
@@ -3552,6 +3592,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 self.send_json(list_jobs(query.get("status", [""])[0], query.get("limit", [50])[0]))
                 return
+            if path == "/api/credential-status":
+                self.send_json({"ok": True, "configured": credential_status()})
+                return
             if path == "/api/status":
                 self.send_json({"database": str(DB_PATH), "project_root": _ROOT, "ollama": ollama_info()})
                 return
@@ -3944,6 +3987,10 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             payload = _read_json_body(self)
 
+            if path == "/api/credentials":
+                save_secure_key(string_field(payload, "key"), string_field(payload, "value"))
+                self.send_json({"ok": True, "configured": credential_status()})
+                return
             if path.startswith("/api/jobs/") and path.endswith("/retry"):
                 job_id = int(path.split("/")[3])
                 retry_job(job_id)
