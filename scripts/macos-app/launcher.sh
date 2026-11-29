@@ -38,7 +38,9 @@ server_is_current() {
   status_payload="$(curl -fsS --max-time 2 "$URL/api/status" 2>/dev/null || true)"
   printf '%s' "$status_payload" | grep -F '"project_root": "'"$PROJECT_PATH"'"' >/dev/null 2>&1
 }
-if ! server_is_current; then
+PLIST_DIR="$HOME/Library/LaunchAgents"
+PLIST="$PLIST_DIR/com.justmemedia.contentos.plist"
+if ! server_is_current || ! grep -q "CONTENTOS_LOAD_KEYS" "$PLIST" 2>/dev/null; then
   if curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
     log "Stopping server from a different or stale project path"
     for pid in $(lsof -ti :8765 2>/dev/null || true); do
