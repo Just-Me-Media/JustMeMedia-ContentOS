@@ -44,7 +44,7 @@ def _queue_feed_scan(payload: dict) -> dict:
     feed_urls = [str(payload["feed_url"])] if payload.get("feed_url") else get_active_feeds()
     for feed_url in feed_urls:
         try:
-            stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)) + 2)
+            stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)))
             filtered_stories = filter_low_quality_stories(stories)
             filtered_count = max(0, len(stories) - len(filtered_stories))
             deduped_count = 0
