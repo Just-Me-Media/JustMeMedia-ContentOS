@@ -22,7 +22,7 @@ from app.server import (
 
 # Keep the imports above readable while avoiding a circular import from worker.
 from app.server import (
-    filter_low_quality_stories, now_iso, run_roundtable, verify_claims,
+    filter_low_quality_stories, now_iso, record_source_health, run_roundtable, verify_claims,
     draw_things_available,
 )
 from app.server import fail_job
@@ -42,19 +42,29 @@ def _queue_feed_scan(payload: dict) -> dict:
     queued = 0
     seen: set[str] = set()
     for feed_url in get_active_feeds():
-        stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)) + 2)
-        for story in filter_low_quality_stories(stories):
-            url = story.get("url", "").strip()
-            if not url or url in seen or is_url_already_processed(url):
-                continue
-            seen.add(url)
-            enqueue_job(
-                "research_story",
-                {"url": url, "title": story.get("title", ""), "snippet": story.get("snippet", ""),
-                 "provider": payload.get("provider")},
-                dedupe_key=f"research:{url}",
-            )
-            queued += 1
+        try:
+            stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)) + 2)
+            filtered_stories = filter_low_quality_stories(stories)
+            filtered_count = max(0, len(stories) - len(filtered_stories))
+            deduped_count = 0
+            feed_queued = 0
+            for story in filtered_stories:
+                url = story.get("url", "").strip()
+                if not url or url in seen or is_url_already_processed(url):
+                    deduped_count += 1
+                    continue
+                seen.add(url)
+                enqueue_job(
+                    "research_story",
+                    {"url": url, "title": story.get("title", ""), "snippet": story.get("snippet", ""),
+                     "provider": payload.get("provider")},
+                    dedupe_key=f"research:{url}",
+                )
+                queued += 1
+                feed_queued += 1
+            record_source_health(feed_url, len(stories), filtered_count, deduped_count, feed_queued)
+        except Exception as exc:
+            record_source_health(feed_url, error=str(exc))
     return {"research_jobs_queued": queued, "feeds_scanned": len(get_active_feeds())}
 
 
@@ -133,6 +143,7 @@ def _run_draft(payload: dict, parent_job_id: int) -> dict:
         "quality_review", {"draft_id": draft_id},
         dedupe_key=f"quality:{draft_id}",
     )
+    record_source_health(url, drafts_created=1, quality_score=quality["score"])
     return {"draft_id": draft_id, "quality": quality}
 
 

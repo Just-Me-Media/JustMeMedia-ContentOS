@@ -148,6 +148,7 @@ export const api = {
 
   // Source Watchlist
   getWatchlist: () => request<{ ok: boolean; items: Array<{ id: number; url: string; label: string; category: string; enabled: number; last_checked: string; last_error: string }> }>('/api/watchlist'),
+  getSourceHealth: () => request<{ ok: boolean; sources: import('./types').SourceHealth[] }>('/api/source-health'),
   addWatchlistItem: (url: string, label?: string, category?: string) =>
     request<{ ok: boolean; item?: any }>('/api/watchlist/add', { method: 'POST', body: JSON.stringify({ url, label, category }) }),
   updateWatchlistItem: (url: string, updates: { label?: string; category?: string; enabled?: number }) =>

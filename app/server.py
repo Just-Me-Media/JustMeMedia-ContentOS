@@ -274,6 +274,25 @@ def connect_db() -> sqlite3.Connection:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_url ON source_watchlist(url)")
+    # Source quality telemetry used to rank and retire noisy feeds.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS source_health (
+            feed_url TEXT PRIMARY KEY,
+            stories_seen INTEGER NOT NULL DEFAULT 0,
+            stories_filtered INTEGER NOT NULL DEFAULT 0,
+            stories_deduped INTEGER NOT NULL DEFAULT 0,
+            research_jobs INTEGER NOT NULL DEFAULT 0,
+            drafts_created INTEGER NOT NULL DEFAULT 0,
+            approved_count INTEGER NOT NULL DEFAULT 0,
+            rejected_count INTEGER NOT NULL DEFAULT 0,
+            quality_total REAL NOT NULL DEFAULT 0,
+            quality_count INTEGER NOT NULL DEFAULT 0,
+            last_scan_at TEXT NOT NULL DEFAULT '',
+            last_success_at TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_source_health_quality ON source_health(quality_total, quality_count)")
 
     # 7b. Migration for existing watchlist tables (add new columns if missing)
     for col, default in [("label", "''"), ("category", "'Tech'"), ("enabled", "1"),
@@ -562,6 +581,43 @@ def list_jobs(status: str = "", limit: int = 50) -> list[dict]:
             item["payload"] = {}
         result.append(item)
     return result
+
+def record_source_health(feed_url: str, stories_seen: int = 0, stories_filtered: int = 0,
+                         stories_deduped: int = 0, research_jobs: int = 0,
+                         drafts_created: int = 0, quality_score: float | None = None,
+                         error: str = "") -> None:
+    stamp = now_iso()
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO source_health(feed_url, stories_seen, stories_filtered, stories_deduped, research_jobs,
+               drafts_created, quality_total, quality_count, last_scan_at, last_success_at, last_error)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(feed_url) DO UPDATE SET
+                 stories_seen=source_health.stories_seen+excluded.stories_seen,
+                 stories_filtered=source_health.stories_filtered+excluded.stories_filtered,
+                 stories_deduped=source_health.stories_deduped+excluded.stories_deduped,
+                 research_jobs=source_health.research_jobs+excluded.research_jobs,
+                 drafts_created=source_health.drafts_created+excluded.drafts_created,
+                 quality_total=source_health.quality_total+excluded.quality_total,
+                 quality_count=source_health.quality_count+excluded.quality_count,
+                 last_scan_at=excluded.last_scan_at,
+                 last_success_at=CASE WHEN excluded.last_error='' THEN excluded.last_success_at ELSE source_health.last_success_at END,
+                 last_error=excluded.last_error""",
+            (feed_url, stories_seen, stories_filtered, stories_deduped, research_jobs,
+             drafts_created, quality_score or 0, 1 if quality_score is not None else 0,
+             stamp, stamp if not error else "", error[:500]),
+        )
+
+def list_source_health() -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT h.*, COALESCE(w.label, h.feed_url) AS label, COALESCE(w.category, '') AS category,
+                      COALESCE(w.enabled, 1) AS enabled
+               FROM source_health h LEFT JOIN source_watchlist w ON w.url=h.feed_url
+               ORDER BY CASE WHEN h.quality_count=0 THEN 0 ELSE h.quality_total/h.quality_count END DESC,
+                        h.stories_seen DESC"""
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 def log_activity(action: str, entity_type: str = "", entity_id: int = None, details: str = "") -> None:
     """Log an activity to the audit trail."""
@@ -3730,6 +3786,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(rows)
                 return
 
+            if path == "/api/source-health":
+                self.send_json({"ok": True, "sources": list_source_health()})
+                return
             # Source Watchlist GET - list all watchlist items
             if path == "/api/watchlist":
                 with db() as conn:

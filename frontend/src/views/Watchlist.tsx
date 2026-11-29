@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Rss, Plus, Search, Trash2, Edit3, Save, X, ExternalLink, RefreshCw, Loader2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../components/Toast';
-import type { WatchlistItem } from '../lib/types';
+import type { WatchlistItem, SourceHealth } from '../lib/types';
 
 const DEFAULT_CATEGORIES = ['Tech News', 'AI', 'Official', 'Aggregators', 'Research', 'Other'];
 
@@ -34,6 +34,7 @@ const PRESET_FEEDS = [
 export default function Watchlist() {
   const navigate = useNavigate();
   const [items, setItems] = useState<WatchlistItem[]>([]);
+  const [health, setHealth] = useState<SourceHealth[]>([]);
   const [loading, setLoading] = useState(true);
   const [newUrl, setNewUrl] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -50,6 +51,8 @@ export default function Watchlist() {
     try {
       const data = await api.getWatchlist();
       setItems(data.items || []);
+      const healthData = await api.getSourceHealth();
+      setHealth(healthData.sources || []);
     } catch (e: any) {
       toast('Failed to load watchlist', 'error');
     } finally {
@@ -218,6 +221,44 @@ export default function Watchlist() {
           </div>
         </section>
 
+        {/* Source Health */}
+        {health.length > 0 && (
+          <section className="card p-5 mb-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint">Source Health</h2>
+                <p className="text-[12px] text-sub mt-1">Feeds are ranked by useful output, not volume alone.</p>
+              </div>
+              <span className="text-[11px] text-faint">{health.length} tracked</span>
+            </div>
+            <div className="space-y-3">
+              {health.slice(0, 8).map((source) => {
+                const average = source.quality_count ? Math.round(source.quality_total / source.quality_count) : null;
+                const filterRate = source.stories_seen ? Math.round((source.stories_filtered / source.stories_seen) * 100) : 0;
+                return (
+                  <div key={source.feed_url} className="rounded-lg border border-edge bg-surface p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-ink truncate">{source.label}</div>
+                        <div className="text-[11px] text-faint truncate">{source.feed_url}</div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[13px] font-semibold text-brand-700">{average === null ? 'Pending' : `${average}/100`}</div>
+                        <div className="text-[10px] text-faint">quality</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-sub">
+                      <span>{source.stories_seen} seen</span>
+                      <span>{source.drafts_created} drafts</span>
+                      <span>{filterRate}% filtered</span>
+                      {source.last_error && <span className="text-red-600">Last scan failed</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
         {/* Watchlist Management */}
         <section className="card p-5">
           <div className="flex items-center justify-between mb-4">

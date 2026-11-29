@@ -104,6 +104,22 @@ export interface GithubRepo {
   language: string;
 }
 
+export interface SourceHealth {
+  feed_url: string;
+  label: string;
+  category: string;
+  enabled: number;
+  stories_seen: number;
+  stories_filtered: number;
+  stories_deduped: number;
+  research_jobs: number;
+  drafts_created: number;
+  quality_total: number;
+  quality_count: number;
+  last_scan_at: string;
+  last_success_at: string;
+  last_error: string;
+}
 export interface WatchlistItem {
   id: number;
   url: string;
