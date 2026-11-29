@@ -89,9 +89,10 @@ fi
 # Prefer a Chrome "app mode" window; fall back to the default browser.
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 if [ -x "$CHROME" ]; then
-  # Do not create a new Chrome app process every time ContentOS.app is opened.
-  # Focus the existing app window when one is already running.
-  if pgrep -f "Google Chrome.*--app=$URL" >/dev/null 2>&1; then
+  # Check for an actual ContentOS window, not merely a background Chrome process.
+  # Chrome can remain alive after its app window was closed.
+  window_urls="$(osascript -e 'tell application "Google Chrome" to get URL of every window' 2>/dev/null || true)"
+  if printf '%s' "$window_urls" | grep -F "$URL" >/dev/null 2>&1; then
     osascript -e 'tell application "Google Chrome" to activate' >/dev/null 2>&1 || true
     log "Focused existing Chrome app window"
   else
