@@ -2424,6 +2424,16 @@ LOGO_CATALOG = {
     "huggingface": {"label": "Hugging Face", "keywords": ("hugging face", "huggingface"), "asset": "brand/logos/huggingface.svg"},
 }
 
+for _logo_file in (Path(_ROOT) / "brand" / "logos").glob("*.svg"):
+    _logo_id = _logo_file.stem
+    if _logo_id not in LOGO_CATALOG:
+        _label = _logo_id.replace("-", " ").title()
+        LOGO_CATALOG[_logo_id] = {
+            "label": _label,
+            "keywords": tuple({_logo_id, _logo_id.replace("-", " ")}),
+            "asset": f"brand/logos/{_logo_file.name}",
+        }
+
 def logo_overlay_plan(title: str, context: str = "", source_url: str = "") -> dict:
     """Identify brands mentioned in verified context without inventing assets."""
     haystack = f"{title} {context} {source_url}".lower()

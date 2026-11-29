@@ -1,0 +1,8 @@
+{
+  "status": "approved_by_owner",
+  "reviewed_at": "2026-11-28",
+  "source_note": "Owner approved activation of the downloaded logo pack. The pack README identifies the assets as open-source icon-library outputs, not company press-kit files. Use remains editorial and must not imply endorsement.",
+  "active_variant": "color",
+  "assets": "brand/logos/*.svg",
+  "source_manifest": "brand/logos/candidates/downloaded-logo-pack/SOURCES.csv"
+}

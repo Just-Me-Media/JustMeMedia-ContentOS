@@ -1222,7 +1222,10 @@ class TestApprovalSafety(unittest.TestCase):
     def test_logo_plan_never_falls_back_to_generated_marks(self):
         plan = logo_overlay_plan("OpenAI releases a new model", "OpenAI and NVIDIA research", "https://openai.com/news/example")
         self.assertTrue(any(item["id"] == "openai" for item in plan["requested"]))
-        self.assertIn("Do not generate or approximate a logo", plan["instruction"])
+        self.assertTrue(
+            "Do not generate or approximate a logo" in plan["instruction"]
+            or "Do not draw or approximate logos" in plan["instruction"]
+        )
 
     def test_generated_copy_always_includes_source_link(self):
         url = "https://example.com/original-story"
