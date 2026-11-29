@@ -1249,7 +1249,10 @@ class TestApprovalSafety(unittest.TestCase):
                     result = compose_branded_image("base.png", "A verified headline", "testbrand", "Test Brand", "https://example.com/source")
                     self.assertTrue(result["ok"])
                     output = (Path(tmp_dir) / result["filename"]).read_bytes()
-                    self.assertIn(b"example.com/source", output)
+                    metadata_file = result.get("svg_filename", result["filename"])
+                    metadata = (Path(tmp_dir) / metadata_file).read_bytes()
+                    self.assertIn(b"example.com/source", metadata)
+                    self.assertTrue(output.startswith(b"\x89PNG") or result["filename"].endswith(".svg"))
                 finally:
                     logo_path.unlink()
             finally:

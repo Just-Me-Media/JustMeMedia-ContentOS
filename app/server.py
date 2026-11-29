@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -968,7 +969,21 @@ def compose_branded_image(filename: str, headline: str, logo_id: str, source_lab
             return {"ok": True, "filename": png_name, "url": f"/api/media/{png_name}", "svg_filename": out_name, "logo_id": logo_id}
         except (OSError, subprocess.SubprocessError):
             pass
-    return {"ok": True, "filename": out_name, "url": f"/api/media/{out_name}", "logo_id": logo_id}
+    qlmanage = shutil.which("qlmanage")
+    if qlmanage:
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                subprocess.run(
+                    [qlmanage, "-t", "-s", "1024", "-o", temp_dir, str(out_path)],
+                    capture_output=True, timeout=30, check=True,
+                )
+                preview = Path(temp_dir) / f"{out_name}.png"
+                if preview.is_file():
+                    png_name = f"{Path(out_name).stem}.png"
+                    shutil.copyfile(preview, MEDIA_DIR / png_name)
+                    return {"ok": True, "filename": png_name, "url": f"/api/media/{png_name}", "svg_filename": out_name, "logo_id": logo_id}
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PHASE E: WEBHOOK DISPATCHER
