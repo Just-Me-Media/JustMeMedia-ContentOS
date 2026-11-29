@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -856,6 +857,20 @@ def compose_branded_image(filename: str, headline: str, logo_id: str, source_lab
   <text x="64" y="548" fill="#b7c8c0" font-size="13" font-weight="600" letter-spacing="1">JUST ME MEDIA · VERIFIED EDITORIAL</text>
 </svg>'''
     out_path.write_text(svg, encoding="utf-8")
+    # Prefer a rasterized copy for social APIs. Keep SVG as a portable fallback
+    # when ImageMagick is unavailable on Windows or another host.
+    rasterizer = shutil.which("magick") or shutil.which("convert")
+    if rasterizer:
+        png_name = out_path.with_suffix(".png").name
+        png_path = MEDIA_DIR / png_name
+        try:
+            subprocess.run(
+                [rasterizer, str(out_path), "-background", "none", str(png_path)],
+                capture_output=True, timeout=30, check=True,
+            )
+            return {"ok": True, "filename": png_name, "url": f"/api/media/{png_name}", "svg_filename": out_name, "logo_id": logo_id}
+        except (OSError, subprocess.SubprocessError):
+            pass
     return {"ok": True, "filename": out_name, "url": f"/api/media/{out_name}", "logo_id": logo_id}
 
 # ─────────────────────────────────────────────────────────────────────────────

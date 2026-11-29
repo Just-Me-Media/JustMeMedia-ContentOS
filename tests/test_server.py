@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from app.server import (
     db, DB_PATH, now_iso, ALLOWED_HOSTNAMES,
     string_field, ApiError, draft_content_hash, _require_approved_draft, evaluate_draft_quality, filter_low_quality_stories,
-    enqueue_job, claim_job, complete_job, fail_job, list_jobs, retry_job, logo_overlay_plan, ensure_source_attribution,
+    enqueue_job, claim_job, complete_job, fail_job, list_jobs, retry_job, logo_overlay_plan, ensure_source_attribution, compose_branded_image,
 )
 import app.server as s
 from contextlib import contextmanager
@@ -1229,6 +1229,30 @@ class TestApprovalSafety(unittest.TestCase):
         attributed = ensure_source_attribution("A grounded post.", url, "LinkedIn")
         self.assertIn(f"Source: {url}", attributed)
         self.assertEqual(ensure_source_attribution(attributed, url, "LinkedIn"), attributed)
+
+    def test_branded_compositor_requires_real_asset_and_embeds_source(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            original_media = s.MEDIA_DIR
+            original_catalog = dict(s.LOGO_CATALOG)
+            original_root = s._ROOT
+            s.MEDIA_DIR = Path(tmp_dir)
+            s._ROOT = tmp_dir
+            s.LOGO_CATALOG = {"testbrand": {"label": "Test Brand", "keywords": ("test",), "asset": "test-logo.svg"}}
+            try:
+                (Path(tmp_dir) / "base.png").write_bytes(b"not-a-real-png")
+                logo_path = Path(tmp_dir) / "test-logo.svg"
+                logo_path.write_text("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=10 height=10/></svg>", encoding="utf-8")
+                try:
+                    result = compose_branded_image("base.png", "A verified headline", "testbrand", "Test Brand", "https://example.com/source")
+                    self.assertTrue(result["ok"])
+                    output = (Path(tmp_dir) / result["filename"]).read_bytes()
+                    self.assertIn(b"example.com/source", output)
+                finally:
+                    logo_path.unlink()
+            finally:
+                s.MEDIA_DIR = original_media
+                s._ROOT = original_root
+                s.LOGO_CATALOG = original_catalog
 
 if __name__ == "__main__":
     unittest.main()
