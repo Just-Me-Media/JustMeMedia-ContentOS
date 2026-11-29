@@ -2441,7 +2441,11 @@ def logo_overlay_plan(title: str, context: str = "", source_url: str = "") -> di
     requested = []
     available = []
     for logo_id, item in LOGO_CATALOG.items():
-        if any(keyword in haystack for keyword in item["keywords"]):
+        matched = any(
+            re.search(r"(?<![a-z0-9])" + re.escape(keyword.lower()) + r"(?![a-z0-9])", haystack)
+            for keyword in item["keywords"]
+        )
+        if matched:
             entry = {"id": logo_id, "label": item["label"], "asset": item["asset"]}
             requested.append(entry)
             if (root / item["asset"]).is_file():
