@@ -89,9 +89,18 @@ fi
 # Prefer a Chrome "app mode" window; fall back to the default browser.
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 if [ -x "$CHROME" ]; then
-  open -na "Google Chrome" --args --app="$URL" --user-data-dir="$HOME/Library/Application Support/ContentOS/chrome-app-profile"
+  # Do not create a new Chrome app process every time ContentOS.app is opened.
+  # Focus the existing app window when one is already running.
+  if pgrep -f "Google Chrome.*--app=$URL" >/dev/null 2>&1; then
+    osascript -e 'tell application "Google Chrome" to activate' >/dev/null 2>&1 || true
+    log "Focused existing Chrome app window"
+  else
+    open -na "Google Chrome" --args --app="$URL" --user-data-dir="$HOME/Library/Application Support/ContentOS/chrome-app-profile"
+    log "Opened new Chrome app window"
+  fi
 else
   open "$URL"
+  log "Opened browser window"
 fi
 log "Opened UI at $URL"
 exit 0
