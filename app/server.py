@@ -1202,11 +1202,12 @@ def generate_image(prompt: str, negative_prompt: str = "", width: int = 1024,
         return generate_replicate_image(prompt, width, height)
 
     # Auto: try Draw Things first, then cloud providers
+    draw_result = None
     if draw_things_available():
-        result = generate_local_image(prompt, negative_prompt, width, height, steps)
-        if result.get("ok"):
-            result["provider"] = "drawthings"
-            return result
+        draw_result = generate_local_image(prompt, negative_prompt, width, height, steps)
+        if draw_result.get("ok"):
+            draw_result["provider"] = "drawthings"
+            return draw_result
 
     # Cloud fallbacks in order of preference
     for cloud_fn in (generate_openai_image, generate_stability_image, generate_replicate_image):
@@ -1214,6 +1215,8 @@ def generate_image(prompt: str, negative_prompt: str = "", width: int = 1024,
         if result.get("ok"):
             return result
 
+    if draw_result and draw_result.get("error"):
+        return {"ok": False, "error": draw_result["error"]}
     return {"ok": False, "error": "No image provider available. Enable Draw Things or set "
             "OPENAI_API_KEY, STABILITY_API_KEY, or REPLICATE_API_TOKEN."}
 
