@@ -836,7 +836,8 @@ def generate_local_image(prompt: str, negative_prompt: str = "", width: int = 10
             data=json.dumps(payload).encode("utf-8"),
             headers=_draw_things_headers({"Content-Type": "application/json"})
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        # Draw Things can take several minutes to load a large local model and render.
+        with urllib.request.urlopen(req, timeout=600) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         images = data.get("images", [])
