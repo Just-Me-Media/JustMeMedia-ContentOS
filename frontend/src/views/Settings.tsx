@@ -185,6 +185,16 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                       <h3 className="text-[13px] font-medium text-ink capitalize">
                         {provider === 'replicate' ? 'Replicate (FLUX)' : provider}
                       </h3>
+                      {CREDENTIAL_FIELDS[provider][0].help && (
+                        <a
+                          href={CREDENTIAL_FIELDS[provider][0].help}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
+                        >
+                          Get API key <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                     <div className="bg-edge/30 rounded-lg p-3 mb-2">
                       <pre className="text-[11px] text-ink font-mono whitespace-pre-wrap">
@@ -199,6 +209,22 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                     </button>
                   </div>
                 ))}
+              </div>
+              <div className="mt-4 rounded-lg border border-edge bg-surface p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-[13px] font-medium text-ink">Draw Things (local)</h3>
+                  <a
+                    href="https://drawthings.ai/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
+                  >
+                    Get Draw Things <ExternalLink size={11} />
+                  </a>
+                </div>
+                <p className="text-[11px] text-sub mt-2 leading-relaxed">
+                  No API key is required. Open Draw Things → Settings → API Server, enable the HTTP server, and keep port 7860 on localhost.
+                </p>
               </div>
             </section>
 
