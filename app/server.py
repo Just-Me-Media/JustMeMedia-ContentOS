@@ -1304,7 +1304,7 @@ def generate_image(prompt: str, negative_prompt: str = "", width: int = 1024,
 
     provider_override: per-request override (e.g. from API payload).
     """
-    provider = (provider_override or os.environ.get("IMAGE_PROVIDER", "auto")).lower().strip()
+    provider = (provider_override or os.environ.get("IMAGE_PROVIDER", "drawthings")).lower().strip()
 
     if provider == "drawthings":
         return generate_local_image(prompt, negative_prompt, width, height, steps)
@@ -3998,7 +3998,7 @@ class Handler(BaseHTTPRequestHandler):
                     ("replicate", "Replicate (FLUX)", "REPLICATE_API_TOKEN"),
                 ]:
                     providers.append({"id": pid, "name": name, "available": bool(os.environ.get(key, "").strip())})
-                active = os.environ.get("IMAGE_PROVIDER", "auto").lower().strip()
+                active = os.environ.get("IMAGE_PROVIDER", "drawthings").lower().strip()
                 self.send_json({"providers": providers, "active": active})
                 return
 

@@ -134,7 +134,7 @@ export STABILITY_API_KEY="sk-..."
 export REPLICATE_API_TOKEN="r8_..."
 
 # Select provider: auto (default), openai, stability, replicate, drawthings
-export IMAGE_PROVIDER="auto"
+export IMAGE_PROVIDER="drawthings"  # local/no API cost; use "gemini" or "auto" only when intended
 ```
 
 ### Social Platform Publishing
