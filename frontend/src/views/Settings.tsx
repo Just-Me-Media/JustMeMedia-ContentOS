@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { 
-  Settings as SettingsIcon, Shield, Database, Moon, Shuffle, 
+import {
+  Settings as SettingsIcon, Shield, Database, Moon, Shuffle,
   RefreshCw, Loader2, CheckCircle, AlertCircle, Key, UserCheck, Save,
-  Mail, ExternalLink, Copy
+  ExternalLink, Copy, CalendarClock, Play
 } from 'lucide-react';
 import { api } from '../lib/api';
+import type { ScheduleConfig } from '../lib/types';
 import { useToast } from '../components/Toast';
 
 interface CredentialField {
@@ -12,30 +13,88 @@ interface CredentialField {
   label: string;
   placeholder: string;
   help?: string;
-  sensitive: boolean;
 }
 
-const CREDENTIAL_FIELDS: Record<string, CredentialField[]> = {
-  x: [
-    { key: 'CONTENTOS_X_ACCESS_TOKEN', label: 'Bearer Token', placeholder: 'AAAAAAAAAAAAAAAAAAAA...', help: 'https://developer.twitter.com/en/portal/dashboard', sensitive: true },
-    { key: 'CONTENTOS_X_OAUTH_ACCESS_TOKEN', label: 'OAuth Access Token', placeholder: '2119489064017575937-...', help: 'https://developer.twitter.com/en/portal/dashboard', sensitive: true },
-    { key: 'CONTENTOS_X_CONSUMER_KEY', label: 'Consumer Key (API Key)', placeholder: 'SC6tYJggABRkIJY95D6HwJny0', sensitive: true },
-    { key: 'CONTENTOS_X_CONSUMER_SECRET', label: 'Consumer Secret', placeholder: 'Your consumer secret', sensitive: true },
-    { key: 'CONTENTOS_X_ACCESS_TOKEN_SECRET', label: 'Access Token Secret', placeholder: 'Your access token secret', sensitive: true },
-  ],
-  openai: [
-    { key: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-...', help: 'https://platform.openai.com/api-keys', sensitive: true },
-  ],
-  stability: [
-    { key: 'STABILITY_API_KEY', label: 'Stability AI API Key', placeholder: 'sk-...', help: 'https://platform.stability.ai', sensitive: true },
-  ],
-  replicate: [
-    { key: 'REPLICATE_API_TOKEN', label: 'Replicate API Token', placeholder: 'r8_...', help: 'https://replicate.com', sensitive: true },
-  ],
-  gemini: [
-    { key: 'GEMINI_API_KEY', label: 'Gemini API Key', placeholder: 'AIza...', help: 'https://aistudio.google.com/app/apikey', sensitive: true },
-  ],
+type BrandId = 'justmemedia' | 'lexsort';
+type SocialPlatform = 'x' | 'linkedin' | 'facebook' | 'instagram' | 'youtube' | 'github';
+
+const SOCIAL_PLATFORMS: Array<{ id: SocialPlatform; label: string; help: string; note: string; suffixes: Array<{ suffix: string; label: string; placeholder: string }> }> = [
+  {
+    id: 'x',
+    label: 'X / Twitter',
+    help: 'https://developer.twitter.com/en/portal/dashboard',
+    note: 'OAuth 1.0a keys enable tweets + media uploads.',
+    suffixes: [
+      { suffix: 'X_ACCESS_TOKEN', label: 'Bearer Token', placeholder: 'AAAA...' },
+      { suffix: 'X_OAUTH_ACCESS_TOKEN', label: 'OAuth Access Token', placeholder: '12345-...' },
+      { suffix: 'X_CONSUMER_KEY', label: 'Consumer Key (API Key)', placeholder: 'API key' },
+      { suffix: 'X_CONSUMER_SECRET', label: 'Consumer Secret', placeholder: 'API secret' },
+      { suffix: 'X_ACCESS_TOKEN_SECRET', label: 'Access Token Secret', placeholder: 'Token secret' },
+    ],
+  },
+  {
+    id: 'linkedin',
+    label: 'LinkedIn',
+    help: 'https://www.linkedin.com/developers/',
+    note: 'Set Organization URN (e.g. urn:li:organization:123456) to post to a Company Page.',
+    suffixes: [
+      { suffix: 'LINKEDIN_ACCESS_TOKEN', label: 'OAuth Access Token', placeholder: 'AQV...' },
+      { suffix: 'LINKEDIN_ORGANIZATION_URN', label: 'Organization URN (optional)', placeholder: 'urn:li:organization:...' },
+    ],
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook Page',
+    help: 'https://developers.facebook.com/',
+    note: 'Uses a Facebook Page Access Token and numeric Page ID.',
+    suffixes: [
+      { suffix: 'FACEBOOK_PAGE_ACCESS_TOKEN', label: 'Page Access Token', placeholder: 'EAAG...' },
+      { suffix: 'FACEBOOK_PAGE_ID', label: 'Facebook Page ID', placeholder: '1234567890' },
+    ],
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram Business',
+    help: 'https://developers.facebook.com/docs/instagram-api',
+    note: 'Shares the linked Facebook Page token + Page ID (or set an Instagram token).',
+    suffixes: [
+      { suffix: 'INSTAGRAM_ACCESS_TOKEN', label: 'Instagram / Page Access Token', placeholder: 'EAAG...' },
+      { suffix: 'FACEBOOK_PAGE_ID', label: 'Linked Facebook Page ID', placeholder: '1234567890' },
+    ],
+  },
+  {
+    id: 'youtube',
+    label: 'YouTube',
+    help: 'https://console.cloud.google.com/apis/credentials',
+    note: 'Requires YouTube Data API v3 credentials.',
+    suffixes: [
+      { suffix: 'YOUTUBE_API_KEY', label: 'YouTube API Key / OAuth Token', placeholder: 'AIza...' },
+      { suffix: 'YOUTUBE_CHANNEL_ID', label: 'Channel ID (optional)', placeholder: 'UC...' },
+    ],
+  },
+  {
+    id: 'github',
+    label: 'GitHub',
+    help: 'https://github.com/settings/tokens',
+    note: 'Publishes gists/summaries and raises GitHub API rate limits.',
+    suffixes: [
+      { suffix: 'GITHUB_TOKEN', label: 'Personal Access Token', placeholder: 'ghp_...' },
+      { suffix: 'GITHUB_USERNAME', label: 'GitHub Username (optional)', placeholder: 'Just-Me-Media' },
+    ],
+  },
+];
+
+const AI_CREDENTIAL_FIELDS: Record<string, CredentialField[]> = {
+  groq: [{ key: 'GROQ_API_KEY', label: 'Groq API Key (Fast Text)', placeholder: 'gsk_...', help: 'https://console.groq.com/keys' }],
+  gemini: [{ key: 'GEMINI_API_KEY', label: 'Gemini API Key', placeholder: 'AIza...', help: 'https://aistudio.google.com/app/apikey' }],
+  openai: [{ key: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-...', help: 'https://platform.openai.com/api-keys' }],
+  stability: [{ key: 'STABILITY_API_KEY', label: 'Stability AI API Key', placeholder: 'sk-...', help: 'https://platform.stability.ai' }],
+  replicate: [{ key: 'REPLICATE_API_TOKEN', label: 'Replicate API Token', placeholder: 'r8_...', help: 'https://replicate.com' }],
 };
+
+function envKeyFor(brand: BrandId, suffix: string): string {
+  return `CONTENTOS_${brand.toUpperCase()}_${suffix}`;
+}
 
 export default function Settings() {
   const [updateInfo, setUpdateInfo] = useState<{
@@ -43,14 +102,25 @@ export default function Settings() {
     current_version: string;
     latest_version: string;
     up_to_date: boolean;
-    changelog?: string[];
-    download_url?: string;
     note?: string;
-  }>({ ok: true, current_version: '1.0.0', latest_version: '1.0.0', up_to_date: true });
+  }>({ ok: true, current_version: '1.0.3', latest_version: '1.0.3', up_to_date: true });
   const [checking, setChecking] = useState(false);
   const [credentialStatus, setCredentialStatus] = useState<Record<string, boolean>>({});
+  const [brandStatus, setBrandStatus] = useState<Record<string, Record<string, boolean>>>({});
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
-  const [activeTab, setActiveTab] = useState<'update' | 'security' | 'accounts' | 'storage' | 'appearance'>('accounts');
+  const [selectedBrand, setSelectedBrand] = useState<BrandId>('justmemedia');
+  const [scheduleCfg, setScheduleCfg] = useState<ScheduleConfig>({
+    daily_scan_enabled: true,
+    daily_scan_time: '06:30',
+    brands: ['justmemedia', 'lexsort'],
+    platforms: ['LinkedIn', 'X'],
+    limit_per_feed: 1,
+    last_auto_scan_date: '',
+    updated_at: '',
+  });
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [runningNow, setRunningNow] = useState(false);
+  const [activeTab, setActiveTab] = useState<'accounts' | 'schedule' | 'security' | 'storage' | 'appearance' | 'update'>('accounts');
   const { toast } = useToast();
 
   const checkForUpdate = async () => {
@@ -58,12 +128,8 @@ export default function Settings() {
     try {
       const data = await api.checkUpdate();
       setUpdateInfo(data);
-      if (!data.up_to_date) {
-        toast(`New version ${data.latest_version} available`, 'success');
-      } else {
-        toast('You are up to date', 'success');
-      }
-    } catch (e: any) {
+      toast(data.up_to_date ? 'You are up to date' : `New version ${data.latest_version} available`, 'success');
+    } catch {
       toast('Failed to check for updates', 'error');
     } finally {
       setChecking(false);
@@ -72,53 +138,100 @@ export default function Settings() {
 
   useEffect(() => {
     checkForUpdate();
-    api.getCredentialStatus().then((data) => setCredentialStatus(data.configured || {})).catch(() => {});
+    api.getCredentialStatus().then((data) => {
+      setCredentialStatus(data.configured || {});
+      setBrandStatus(data.brands || {});
+    }).catch(() => {});
+    api.getScheduleConfig().then((res) => {
+      if (res.config) setScheduleCfg(res.config);
+    }).catch(() => {});
   }, []);
+
   const saveCredential = async (key: string) => {
     const value = (credentialValues[key] || '').trim();
-    if (!value) { toast('Enter a key before saving', 'error'); return; }
+    if (!value) {
+      toast('Enter a value before saving', 'error');
+      return;
+    }
     try {
       const data = await api.saveCredential(key, value);
       setCredentialStatus(data.configured || {});
+      setBrandStatus(data.brands || {});
       setCredentialValues((prev) => ({ ...prev, [key]: '' }));
-      toast('Credential saved securely', 'success');
+      toast(`Saved ${key} securely`, 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not save credential', 'error');
     }
   };
 
-  const copyCredentials = (provider: string) => {
-    const lines = CREDENTIAL_FIELDS[provider as keyof typeof CREDENTIAL_FIELDS]
-      .map(f => `${f.key}=<your_${f.label.toLowerCase().replace(/ /g, '_')}>`)
-      .join('\n');
-    navigator.clipboard.writeText(lines).then(() => 
-      toast(`Copied template for ${provider}`, 'success')
-    );
+  const handleSaveSchedule = async () => {
+    setSavingSchedule(true);
+    try {
+      const res = await api.saveScheduleConfig(scheduleCfg);
+      setScheduleCfg(res.config);
+      toast('Daily schedule saved', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not save schedule', 'error');
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleRunNow = async () => {
+    setRunningNow(true);
+    try {
+      const res = await api.runScheduleNow();
+      toast(`Queued ${res.job_ids.length} scan job(s) for ${res.brands.join(', ')}`, 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not queue scan', 'error');
+    } finally {
+      setRunningNow(false);
+    }
+  };
+
+  const toggleScheduleBrand = (brand: string) => {
+    setScheduleCfg((prev) => {
+      const exists = prev.brands.includes(brand);
+      const next = exists ? prev.brands.filter((b) => b !== brand) : [...prev.brands, brand];
+      return { ...prev, brands: next.length ? next : ['justmemedia'] };
+    });
+  };
+
+  const toggleSchedulePlatform = (platform: string) => {
+    setScheduleCfg((prev) => {
+      const exists = prev.platforms.includes(platform);
+      const next = exists ? prev.platforms.filter((p) => p !== platform) : [...prev.platforms, platform];
+      return { ...prev, platforms: next.length ? next : ['LinkedIn'] };
+    });
+  };
+
+  const copyTemplate = (keys: string[]) => {
+    const lines = keys.map((k) => `${k}=<your_value>`).join('\n');
+    navigator.clipboard.writeText(lines).then(() => toast('Copied env template', 'success'));
   };
 
   const tabs = [
     { id: 'accounts', label: 'Accounts & Keys', icon: UserCheck },
+    { id: 'schedule', label: 'Daily Schedule', icon: CalendarClock },
     { id: 'security', label: 'Security', icon: Shield },
     { id: 'storage', label: 'Storage', icon: Database },
     { id: 'appearance', label: 'Appearance', icon: Moon },
     { id: 'update', label: 'Updates', icon: Shuffle },
-  ];
+  ] as const;
 
   return (
     <div className="h-full overflow-y-auto p-8 bg-canvas animate-fade-up">
       <div className="max-w-4xl mx-auto">
-        {/* Header */}
         <div className="flex items-center gap-3 mb-8">
           <div className="w-11 h-11 rounded-xl bg-brand-50 border border-brand-200 flex items-center justify-center">
             <SettingsIcon size={20} className="text-brand-600" />
           </div>
           <div>
             <h1 className="text-2xl font-bold text-ink">Settings</h1>
-            <p className="text-[13px] text-sub">Configure your ContentOS workspace.</p>
+            <p className="text-[13px] text-sub">Configure brand social accounts, AI providers, and daily automation.</p>
           </div>
         </div>
 
-        {/* Tab Navigation */}
         <div className="card p-2 mb-6">
           <div className="flex flex-wrap gap-1">
             {tabs.map((tab) => {
@@ -127,11 +240,9 @@ export default function Settings() {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
+                  onClick={() => setActiveTab(tab.id)}
                   className={`flex items-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-all ${
-                    isActive
-                      ? 'bg-brand-500 text-white'
-                      : 'text-sub hover:bg-edge hover:text-ink'
+                    isActive ? 'bg-brand-500 text-white' : 'text-sub hover:bg-edge hover:text-ink'
                   }`}
                 >
                   <Icon size={14} />
@@ -142,148 +253,272 @@ export default function Settings() {
           </div>
         </div>
 
-        {/* Accounts & API Keys Tab */}
         {activeTab === 'accounts' && (
           <div className="space-y-5">
-            {/* X/Twitter Section */}
+            {/* Brand Accounts Section */}
             <section className="card p-5">
-              <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">
-                <Mail size={14} /> X / Twitter
-              </h2>
-              <p className="text-[13px] text-sub mb-4 leading-relaxed">
-                Connect your X/Twitter account to schedule posts. You need OAuth 1.0a credentials from the{' '}
-                <a 
-                  href="https://developer.twitter.com/en/portal/dashboard" 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  className="text-brand-500 hover:underline inline-flex items-center gap-1"
-                >
-                  Twitter Developer Portal <ExternalLink size={12} />
-                </a>
-              </p>
-              
-              <div className="border-t border-edge pt-4">
-                <h3 className="text-[12px] font-bold uppercase tracking-widest text-sub mb-2">
-                  Required Credentials
-                </h3>
-                <div className="bg-edge/30 rounded-lg p-3 mb-3">
-                  <div className="text-[12px] text-faint mb-2">Add to <code className="bg-edge px-1.5 py-0.5 rounded font-mono">~/.secure_keys/.env</code>:</div>
-                  <pre className="text-[11px] text-ink font-mono whitespace-pre-wrap">
-{`CONTENTOS_X_ACCESS_TOKEN=your_bearer_token
-CONTENTOS_X_OAUTH_ACCESS_TOKEN=your_oauth_token
-CONTENTOS_X_CONSUMER_KEY=your_consumer_key
-CONTENTOS_X_CONSUMER_SECRET=your_consumer_secret
-CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
-                  </pre>
-                  <button
-                    onClick={() => copyCredentials('x')}
-                    className="mt-2 flex items-center gap-1.5 text-[12px] text-brand-500 hover:underline"
-                  >
-                    <Copy size={12} /> Copy template
-                  </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-[13px] font-bold text-ink">Social Brand Accounts</h2>
+                  <p className="text-[12px] text-sub">
+                    Save separate API credentials for <strong>JustMeMedia</strong> and <strong>LexSort</strong>. Base keys act as fallback when brand keys are unset.
+                  </p>
                 </div>
-                <p className="text-[11px] text-sub">
-                  After adding credentials, restart the server for them to take effect.
-                </p>
-              </div>
-            </section>
-
-            {/* Image AI Providers Section */}
-            <section className="card p-5 border-brand-200 bg-brand-50/30">
-              <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">
-                <Key size={14} /> Image Generation
-              </h2>
-              <p className="text-[13px] text-sub mb-4 leading-relaxed">
-                Add API keys for cloud image generation (Gemini, DALL-E 3, Stability AI, Replicate).
-                Otherwise, ContentOS will use your local Draw Things installation.
-              </p>
-              
-              <div className="space-y-4">
-                {(['openai', 'gemini', 'stability', 'replicate'] as const).map((provider) => (
-                  <div key={provider} className="border border-edge rounded-lg p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="text-[13px] font-medium text-ink capitalize">
-                        {provider === 'replicate' ? 'Replicate (FLUX)' : provider === 'gemini' ? 'Google Gemini (Nano Banana)' : provider}
-                      </h3>
-                      {CREDENTIAL_FIELDS[provider][0].help && (
-                        <a
-                          href={CREDENTIAL_FIELDS[provider][0].help}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
-                        >
-                          Get API key <ExternalLink size={11} />
-                        </a>
-                      )}
-                    </div>
-                    <div className="bg-edge/30 rounded-lg p-3 mb-2">
-                      <pre className="text-[11px] text-ink font-mono whitespace-pre-wrap">
-{`${CREDENTIAL_FIELDS[provider][0].key}=<your_api_key>`}
-                      </pre>
-                    </div>
-                    <div className="flex gap-2 mb-2">
-                      <input
-                        type="password"
-                        value={credentialValues[CREDENTIAL_FIELDS[provider][0].key] || ''}
-                        onChange={(e) => setCredentialValues((prev) => ({ ...prev, [CREDENTIAL_FIELDS[provider][0].key]: e.target.value }))}
-                        placeholder={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Credential already saved — enter to replace' : 'Paste API key'}
-                        className="flex-1 rounded-lg border border-edge bg-surface px-3 py-2 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
-                        autoComplete="off"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => saveCredential(CREDENTIAL_FIELDS[provider][0].key)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-2 text-[12px] font-semibold hover:bg-brand-600"
-                      >
-                        <Save size={13} /> Save
-                      </button>
-                    </div>
-                    <div className="text-[11px] text-sub mb-2">
-                      Status: <span className={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'text-emerald-600 font-semibold' : 'text-faint'}>{credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Configured' : 'Not configured'}</span>
-                    </div>
+                <div className="inline-flex rounded-lg border border-edge bg-surface p-0.5">
+                  {(['justmemedia', 'lexsort'] as const).map((b) => (
                     <button
-                      onClick={() => copyCredentials(provider)}
-                      className="text-[12px] text-brand-500 hover:underline"
+                      key={b}
+                      type="button"
+                      onClick={() => setSelectedBrand(b)}
+                      className={`px-3.5 py-1.5 rounded-md text-[12px] font-semibold ${
+                        selectedBrand === b ? 'bg-brand-500 text-white' : 'text-sub hover:text-ink'
+                      }`}
                     >
-                      Copy template to clipboard
+                      {b === 'lexsort' ? 'LexSort' : 'JustMeMedia'}
                     </button>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 rounded-lg border border-edge bg-surface p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-[13px] font-medium text-ink">Draw Things (local)</h3>
-                  <a
-                    href="https://drawthings.ai/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
-                  >
-                    Get Draw Things <ExternalLink size={11} />
-                  </a>
+                  ))}
                 </div>
-                <p className="text-[11px] text-sub mt-2 leading-relaxed">
-                  No API key is required. Open Draw Things → Settings → API Server, enable the HTTP server, and keep port 7860 on localhost.
-                </p>
+              </div>
+
+              <div className="space-y-4">
+                {SOCIAL_PLATFORMS.map((plat) => {
+                  const isConnected = Boolean(brandStatus[selectedBrand]?.[plat.id]);
+                  const keysForCopy = plat.suffixes.map((s) => envKeyFor(selectedBrand, s.suffix));
+                  return (
+                    <div key={plat.id} className="border border-edge rounded-xl p-4 bg-surface">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            {plat.label} ({selectedBrand === 'lexsort' ? 'LexSort' : 'JustMeMedia'})
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              isConnected
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-edge/40 text-faint border-edge'
+                            }`}
+                          >
+                            {isConnected ? 'Configured' : 'Not configured'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => copyTemplate(keysForCopy)}
+                            className="inline-flex items-center gap-1 text-sub hover:text-ink"
+                          >
+                            <Copy size={11} /> Copy env names
+                          </button>
+                          <a
+                            href={plat.help}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-brand-600 hover:underline inline-flex items-center gap-1"
+                          >
+                            Developer Portal <ExternalLink size={11} />
+                          </a>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-sub mb-3">{plat.note}</p>
+                      <div className="space-y-2">
+                        {plat.suffixes.map((item) => {
+                          const envKey = envKeyFor(selectedBrand, item.suffix);
+                          const baseKey = `CONTENTOS_${item.suffix}`;
+                          const hasExact = Boolean(credentialStatus[envKey]);
+                          const hasFallback = Boolean(credentialStatus[baseKey]);
+                          return (
+                            <div key={envKey} className="flex flex-col sm:flex-row sm:items-center gap-2">
+                              <div className="sm:w-56 text-[11px]">
+                                <div className="font-medium text-ink">{item.label}</div>
+                                <div className="text-[10px] font-mono text-faint truncate">
+                                  {envKey} {hasExact ? '✓' : hasFallback ? '(uses base key)' : ''}
+                                </div>
+                              </div>
+                              <div className="flex-1 flex gap-2">
+                                <input
+                                  type="password"
+                                  value={credentialValues[envKey] || ''}
+                                  onChange={(e) => setCredentialValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
+                                  placeholder={hasExact ? 'Saved — enter to replace' : item.placeholder}
+                                  className="flex-1 rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
+                                  autoComplete="off"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => saveCredential(envKey)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-1.5 text-[12px] font-semibold hover:bg-brand-600"
+                                >
+                                  <Save size={12} /> Save
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
-            {/* GitHub Weekly Section */}
-            <section className="card p-5 border-purple-200 bg-purple-50/30">
+            {/* AI & Image Providers */}
+            <section className="card p-5 border-brand-200 bg-brand-50/30">
               <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-3 flex items-center gap-2">
-                <AlertCircle size={14} /> GitHub Weekly
+                <Key size={14} /> AI Text &amp; Image Generation Keys
               </h2>
-              <p className="text-[13px] text-sub mb-3">
-                GitHub Weekly posts are generated using the platform's public API. No credentials are required.
+              <p className="text-[12px] text-sub mb-4">
+                Local <strong>Ollama</strong> and <strong>Draw Things</strong> run free without keys. When cloud quotas hit 429/503, ContentOS automatically falls back to local Ollama.
               </p>
-              <div className="text-[12px] text-faint">
-                <span className="font-medium text-ink">Current Status:</span> Ready to generate weekly posts
+              <div className="space-y-3">
+                {Object.entries(AI_CREDENTIAL_FIELDS).map(([provider, fields]) => {
+                  const f = fields[0];
+                  return (
+                    <div key={provider} className="border border-edge rounded-lg p-3 bg-surface">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[13px] font-medium text-ink">{f.label}</span>
+                        <div className="flex items-center gap-3 text-[11px]">
+                          <span className={credentialStatus[f.key] ? 'text-emerald-600 font-semibold' : 'text-faint'}>
+                            {credentialStatus[f.key] ? 'Configured' : 'Not configured'}
+                          </span>
+                          {f.help && (
+                            <a href={f.help} target="_blank" rel="noopener noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-1">
+                              Get key <ExternalLink size={11} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          value={credentialValues[f.key] || ''}
+                          onChange={(e) => setCredentialValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                          placeholder={credentialStatus[f.key] ? 'Saved — enter to replace' : f.placeholder}
+                          className="flex-1 rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
+                          autoComplete="off"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => saveCredential(f.key)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-1.5 text-[12px] font-semibold hover:bg-brand-600"
+                        >
+                          <Save size={12} /> Save
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </div>
         )}
 
-        {/* Security Tab */}
+        {activeTab === 'schedule' && (
+          <section className="card p-5 space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[14px] font-bold text-ink flex items-center gap-2">
+                  <CalendarClock size={16} className="text-brand-600" /> Daily Automation Schedule
+                </h2>
+                <p className="text-[12px] text-sub mt-0.5">
+                  Automatically scans Watchlist feeds, verifies facts, drafts posts, and generates images. Drafts still wait for your <strong>Approve &amp; Schedule</strong> gate before publishing.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={runningNow}
+                onClick={handleRunNow}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand-300 bg-brand-50 text-brand-700 px-3.5 py-2 text-[12px] font-semibold hover:bg-brand-100 disabled:opacity-50"
+              >
+                {runningNow ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+                Run Scan Now
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="flex items-center justify-between rounded-xl border border-edge bg-surface p-3.5 cursor-pointer">
+                <div>
+                  <div className="text-[13px] font-semibold text-ink">Enable Daily Auto-Scan</div>
+                  <div className="text-[11px] text-sub">Queues feed scans at your chosen local time</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={scheduleCfg.daily_scan_enabled}
+                  onChange={(e) => setScheduleCfg((prev) => ({ ...prev, daily_scan_enabled: e.target.checked }))}
+                  className="h-4 w-4 accent-brand-600"
+                />
+              </label>
+
+              <div className="rounded-xl border border-edge bg-surface p-3.5">
+                <label className="block text-[12px] font-semibold text-ink mb-1">Daily Run Time (Local)</label>
+                <input
+                  type="time"
+                  value={scheduleCfg.daily_scan_time}
+                  onChange={(e) => setScheduleCfg((prev) => ({ ...prev, daily_scan_time: e.target.value }))}
+                  className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[13px] text-ink"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-edge bg-surface p-3.5">
+                <div className="text-[12px] font-semibold text-ink mb-2">Brands to Draft For</div>
+                <div className="flex gap-2">
+                  {(['justmemedia', 'lexsort'] as const).map((b) => {
+                    const active = scheduleCfg.brands.includes(b);
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => toggleScheduleBrand(b)}
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold border ${
+                          active ? 'bg-brand-500 text-white border-brand-500' : 'bg-canvas text-sub border-edge'
+                        }`}
+                      >
+                        {b === 'lexsort' ? 'LexSort' : 'JustMeMedia'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-edge bg-surface p-3.5">
+                <div className="text-[12px] font-semibold text-ink mb-2">Target Platforms</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {['LinkedIn', 'X', 'Facebook', 'Instagram', 'YouTube', 'GitHub'].map((plat) => {
+                    const active = scheduleCfg.platforms.includes(plat);
+                    return (
+                      <button
+                        key={plat}
+                        type="button"
+                        onClick={() => toggleSchedulePlatform(plat)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                          active ? 'bg-brand-500 text-white border-brand-500' : 'bg-canvas text-sub border-edge'
+                        }`}
+                      >
+                        {plat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-edge">
+              <span className="text-[11px] text-sub">
+                Last auto-scan date: <strong>{scheduleCfg.last_auto_scan_date || 'Never'}</strong>
+              </span>
+              <button
+                type="button"
+                disabled={savingSchedule}
+                onClick={handleSaveSchedule}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-500 text-white px-4 py-2 text-[12px] font-semibold hover:bg-brand-600 disabled:opacity-50"
+              >
+                <Save size={13} /> Save Schedule
+              </button>
+            </div>
+          </section>
+        )}
+
         {activeTab === 'security' && (
           <section className="card p-5">
             <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">
@@ -304,7 +539,7 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
               <div className="border-t border-edge pt-4 mt-4">
                 <h3 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-2">Credential Storage</h3>
                 <p className="text-[13px] text-sub leading-relaxed">
-                  All API keys are stored in <code className="bg-edge px-1.5 py-0.5 rounded text-[12px] font-mono">~/.secure_keys/.env</code> 
+                  All API keys are stored in <code className="bg-edge px-1.5 py-0.5 rounded text-[12px] font-mono">~/.secure_keys/.env</code>{' '}
                   and never committed to version control.
                 </p>
               </div>
@@ -312,7 +547,6 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
           </section>
         )}
 
-        {/* Storage Tab */}
         {activeTab === 'storage' && (
           <section className="card p-5">
             <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">
@@ -324,7 +558,6 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
           </section>
         )}
 
-        {/* Updates Tab */}
         {activeTab === 'update' && (
           <section className="card p-5">
             <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">
@@ -334,13 +567,9 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
               <div>
                 <div className="text-[13px] font-medium text-ink">
                   {updateInfo.up_to_date ? (
-                    <>
-                      <CheckCircle size={16} className="inline text-green-500" /> You are up to date
-                    </>
+                    <><CheckCircle size={16} className="inline text-green-500" /> You are up to date</>
                   ) : (
-                    <>
-                      <AlertCircle size={16} className="inline text-amber-500" /> Update available
-                    </>
+                    <><AlertCircle size={16} className="inline text-amber-500" /> Update available</>
                   )}
                 </div>
                 <div className="text-[12px] text-sub">Version {updateInfo.current_version}</div>
@@ -354,13 +583,10 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                 Check
               </button>
             </div>
-            {updateInfo.note && (
-              <p className="text-[12px] text-faint mt-2">Note: {updateInfo.note}</p>
-            )}
+            {updateInfo.note && <p className="text-[12px] text-faint mt-2">Note: {updateInfo.note}</p>}
           </section>
         )}
 
-        {/* Appearance Tab */}
         {activeTab === 'appearance' && (
           <section className="card p-5">
             <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint mb-4 flex items-center gap-2">

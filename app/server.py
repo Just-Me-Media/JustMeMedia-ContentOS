@@ -49,7 +49,12 @@ load_env_file()
 # Platform adapter layer — real API publishing to LinkedIn, X, YouTube,
 # Facebook, Instagram, GitHub. Imported lazily so missing optional deps
 # (e.g. requests) never break server startup.
-from app.platforms import publish as platform_publish
+from app.platforms import (
+    publish as platform_publish,
+    is_platform_configured,
+    normalize_brand,
+    SUPPORTED_BRANDS,
+)
 
 APP_NAME = "JustMeMedia"
 PRODUCT_NAME = "ContentOS"
@@ -67,15 +72,33 @@ MAX_BODY_BYTES = 2_000_000
 CONTENTOS_VERSION = "1.0.3"
 GITHUB_REPO = "Just-Me-Media/JustMeMedia-ContentOS"
 
-_ENV_KEY_FALLBACK = frozenset({
+_BRAND_SCOPED_KEY_SUFFIXES = (
+    "X_ACCESS_TOKEN", "X_OAUTH_ACCESS_TOKEN", "X_CONSUMER_KEY", "X_CONSUMER_SECRET",
+    "X_ACCESS_TOKEN_SECRET", "X_CLIENT_ID", "X_CLIENT_SECRET",
+    "LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ORGANIZATION_URN",
+    "FACEBOOK_PAGE_ACCESS_TOKEN", "FACEBOOK_PAGE_ID",
+    "INSTAGRAM_ACCESS_TOKEN",
+    "YOUTUBE_API_KEY", "YOUTUBE_CHANNEL_ID",
+    "GITHUB_TOKEN", "GITHUB_USERNAME",
+)
+
+_BASE_SECURE_KEYS = {
     "GROQ_API_KEY", "GEMINI_API_KEY",
     "DRAW_THINGS_API_KEY", "DRAW_THINGS_URL",
-    "CONTENTOS_X_ACCESS_TOKEN", "X_ACCESS_TOKEN", "TWITTER_ACCESS_TOKEN",
-    "CONTENTOS_X_CONSUMER_KEY", "CONTENTOS_X_CONSUMER_SECRET",
-    "CONTENTOS_X_ACCESS_TOKEN_SECRET", "CONTENTOS_X_OAUTH_ACCESS_TOKEN",
-    "CONTENTOS_X_CLIENT_ID", "CONTENTOS_X_CLIENT_SECRET",
     "OPENAI_API_KEY", "STABILITY_API_KEY", "REPLICATE_API_TOKEN",
-})
+    "X_ACCESS_TOKEN", "TWITTER_ACCESS_TOKEN",
+    "LINKEDIN_ACCESS_TOKEN", "YOUTUBE_API_KEY", "GOOGLE_API_KEY",
+    "FACEBOOK_PAGE_ACCESS_TOKEN", "INSTAGRAM_ACCESS_TOKEN", "GITHUB_TOKEN",
+    "DISCORD_WEBHOOK_URL", "SLACK_WEBHOOK_URL", "CUSTOM_WEBHOOK_URL",
+}
+
+for _suffix in _BRAND_SCOPED_KEY_SUFFIXES:
+    _BASE_SECURE_KEYS.add(f"CONTENTOS_{_suffix}")
+    for _brand in SUPPORTED_BRANDS:
+        _BASE_SECURE_KEYS.add(f"CONTENTOS_{_brand.upper()}_{_suffix}")
+
+_ENV_KEY_FALLBACK = frozenset(_BASE_SECURE_KEYS)
+_SECURE_KEY_NAMES = _ENV_KEY_FALLBACK
 
 
 def _load_env_fallback() -> None:
@@ -110,13 +133,6 @@ def _load_env_fallback() -> None:
 
 _load_env_fallback()
 
-_SECURE_KEY_NAMES = frozenset(_ENV_KEY_FALLBACK | {
-    "CONTENTOS_LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN",
-    "CONTENTOS_YOUTUBE_API_KEY", "YOUTUBE_API_KEY", "GOOGLE_API_KEY",
-    "CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN", "FACEBOOK_PAGE_ACCESS_TOKEN",
-    "CONTENTOS_GITHUB_TOKEN", "GITHUB_TOKEN",
-})
-
 def save_secure_key(key: str, value: str) -> None:
     """Store an allowlisted credential in ~/.secure_keys/.env without logging it."""
     key = key.strip()
@@ -150,6 +166,14 @@ def save_secure_key(key: str, value: str) -> None:
 
 def credential_status() -> dict[str, bool]:
     return {key: bool(os.environ.get(key, "").strip()) for key in sorted(_SECURE_KEY_NAMES)}
+
+
+def brand_credential_summary() -> dict[str, dict[str, bool]]:
+    platforms = ("x", "linkedin", "facebook", "instagram", "youtube", "github")
+    return {
+        b: {p: is_platform_configured(p, brand=b) for p in platforms}
+        for b in SUPPORTED_BRANDS
+    }
 
 def _env_port() -> int:
     raw = os.environ.get("CONTENTOS_PORT", "8765")
@@ -254,6 +278,8 @@ def connect_db() -> sqlite3.Connection:
         conn.execute("ALTER TABLE drafts ADD COLUMN body_html TEXT NOT NULL DEFAULT ''")
     if "verification_report" not in cols:
         conn.execute("ALTER TABLE drafts ADD COLUMN verification_report TEXT NOT NULL DEFAULT ''")
+    if "brand" not in cols:
+        conn.execute("ALTER TABLE drafts ADD COLUMN brand TEXT NOT NULL DEFAULT 'justmemedia'")
 
     # 3. Sources table (Research intake & provenance)
     conn.execute("""
@@ -471,6 +497,20 @@ def connect_db() -> sqlite3.Connection:
     if "dedupe_key" not in job_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schedule_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            daily_scan_enabled INTEGER NOT NULL DEFAULT 1,
+            daily_scan_time TEXT NOT NULL DEFAULT '06:30',
+            daily_scan_brands TEXT NOT NULL DEFAULT 'justmemedia,lexsort',
+            daily_scan_platforms TEXT NOT NULL DEFAULT 'LinkedIn,X',
+            limit_per_feed INTEGER NOT NULL DEFAULT 1,
+            last_auto_scan_date TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    conn.execute("INSERT OR IGNORE INTO schedule_config(id) VALUES(1)")
     conn.commit()
     return conn
 
@@ -901,7 +941,7 @@ def generate_local_image(prompt: str, negative_prompt: str = "", width: int = 10
         return {"ok": False, "error": str(exc)}
 
 
-def compose_branded_image(filename: str, headline: str, logo_id: str, source_label: str = "", source_url: str = "") -> dict:
+def compose_branded_image(filename: str, headline: str, logo_id: str, source_label: str = "", source_url: str = "", brand: str = "justmemedia") -> dict:
     """Compose a trust-safe SVG overlay using a real approved logo asset.
 
     The generated background remains untouched; exact text and the logo are
@@ -945,6 +985,7 @@ def compose_branded_image(filename: str, headline: str, logo_id: str, source_lab
     label = html_escape(source_label or logo["label"])
     out_name = f"branded_{base_path.stem}_{logo_id}.svg"
     out_path = MEDIA_DIR / out_name
+    brand_footer = "LEXSORT · VERIFIED EDITORIAL" if normalize_brand(brand) == "lexsort" else "JUST ME MEDIA · VERIFIED EDITORIAL"
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="576" viewBox="0 0 1024 576">
   <metadata>Original source: {html_escape(source_url)}</metadata>
   <image href="data:{mime};base64,{image_data}" width="1024" height="576" preserveAspectRatio="xMidYMid slice"/>
@@ -952,7 +993,7 @@ def compose_branded_image(filename: str, headline: str, logo_id: str, source_lab
   <image href="data:{logo_mime};base64,{logo_data}" x="832" y="36" width="136" height="64" preserveAspectRatio="xMidYMid meet"/>
   <text x="64" y="402" fill="#8ff0c6" font-size="14" font-weight="700" letter-spacing="2">{label.upper()}</text>
   {text_nodes}
-  <text x="64" y="548" fill="#b7c8c0" font-size="13" font-weight="600" letter-spacing="1">JUST ME MEDIA · VERIFIED EDITORIAL</text>
+  <text x="64" y="548" fill="#b7c8c0" font-size="13" font-weight="600" letter-spacing="1">{brand_footer}</text>
 </svg>'''
     out_path.write_text(svg, encoding="utf-8")
     # Prefer a rasterized copy for social APIs. Keep SVG as a portable fallback
@@ -1508,6 +1549,9 @@ def get_available_providers() -> dict:
     if os.environ.get("GEMINI_API_KEY"):
         providers.append({"id": "gemini:gemini-3.8-flash", "name": "✨ Google Gemini 3.8 Flash (Cloud)", "type": "cloud"})
 
+    if os.environ.get("OPENAI_API_KEY"):
+        providers.append({"id": "openai:gpt-4o-mini", "name": "🤖 OpenAI GPT-4o Mini (Cloud)", "type": "cloud"})
+
     ollama = ollama_info()
     if ollama.get("available"):
         for m in ollama.get("models", []):
@@ -1520,23 +1564,45 @@ def get_available_providers() -> dict:
         "providers": providers,
         "ollama": ollama,
         "has_groq": bool(os.environ.get("GROQ_API_KEY")),
-        "has_gemini": bool(os.environ.get("GEMINI_API_KEY"))
+        "has_gemini": bool(os.environ.get("GEMINI_API_KEY")),
+        "has_openai": bool(os.environ.get("OPENAI_API_KEY")),
     }
 
 
-def call_ai(provider_id: str, prompt: str, system_prompt: str = "") -> str:
-    # If empty or none, select best available provider
-    if not provider_id or provider_id in ("auto", "none"):
-        if os.environ.get("GROQ_API_KEY"):
-            provider_id = "groq:openai/gpt-oss-120b"
-        elif os.environ.get("GEMINI_API_KEY"):
-            provider_id = "gemini:gemini-3.8-flash"
-        else:
-            info = ollama_info()
-            if info.get("available") and info.get("models"):
-                provider_id = f"ollama:{info['models'][0]}"
-            else:
-                raise ValueError("No AI provider available. Set GROQ_API_KEY, GEMINI_API_KEY, or run Ollama locally.")
+def _candidate_ai_providers(preferred: str = "") -> list[str]:
+    """Return ordered list of available AI provider IDs for fallback resilience."""
+    candidates: list[str] = []
+    if preferred and preferred not in ("auto", "none"):
+        candidates.append(preferred)
+    if os.environ.get("GROQ_API_KEY"):
+        candidates.append("groq:openai/gpt-oss-120b")
+    info = ollama_info()
+    if info.get("available") and info.get("models"):
+        for m in info["models"]:
+            candidates.append(f"ollama:{m}")
+    if os.environ.get("OPENAI_API_KEY"):
+        candidates.append("openai:gpt-4o-mini")
+    if os.environ.get("GEMINI_API_KEY"):
+        candidates.append("gemini:gemini-3.8-flash")
+    # Preserve order while deduplicating
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for pid in candidates:
+        if pid not in seen:
+            seen.add(pid)
+            ordered.append(pid)
+    return ordered
+
+
+def _is_transient_ai_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in (
+        "429", "503", "502", "504", "resource_exhausted", "quota",
+        "unavailable", "timed out", "timeout", "failed to connect", "high demand",
+    ))
+
+
+def _call_ai_single(provider_id: str, prompt: str, system_prompt: str = "") -> str:
 
     if provider_id.startswith("ollama:"):
         model_name = provider_id.split(":", 1)[1]
@@ -1631,7 +1697,56 @@ def call_ai(provider_id: str, prompt: str, system_prompt: str = "") -> str:
             err_msg = exc.read().decode("utf-8", errors="ignore")
             raise RuntimeError(f"Google Gemini API Error {exc.code}: {err_msg}") from exc
 
+    elif provider_id.startswith("openai:"):
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is not set.")
+        model_name = provider_id.split(":", 1)[1] or "gpt-4o-mini"
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.7,
+        }
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as exc:
+            err_msg = exc.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(f"OpenAI API Error {exc.code}: {err_msg}") from exc
+
     raise ValueError(f"Unknown or unsupported provider: {provider_id}")
+
+
+def call_ai(provider_id: str, prompt: str, system_prompt: str = "") -> str:
+    """Invoke the requested AI provider, falling back on quota/availability errors."""
+    candidates = _candidate_ai_providers(provider_id)
+    if not candidates:
+        raise ValueError("No AI provider available. Set GROQ_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally.")
+    last_exc: Exception | None = None
+    for idx, pid in enumerate(candidates):
+        try:
+            return _call_ai_single(pid, prompt, system_prompt)
+        except Exception as exc:
+            last_exc = exc
+            if idx + 1 < len(candidates) and _is_transient_ai_error(exc):
+                print(f"[ContentOS AI] {pid} unavailable ({str(exc)[:80]}), falling back to {candidates[idx + 1]}")
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("No AI provider succeeded.")
 
 
 class CleanTextExtractor(HTMLParser):
@@ -2603,13 +2718,20 @@ def build_visual_prompt(title: str, facts: str, logo_plan: dict) -> str:
         "Exact headlines and approved logos will be added separately by ContentOS."
     )
 
-def run_roundtable(provider_id: str, title: str, context: str, platform: str, tone: str = "thought_leadership", source_url: str = "", verified_block: str = "") -> dict:
+def run_roundtable(provider_id: str, title: str, context: str, platform: str, tone: str = "thought_leadership", source_url: str = "", verified_block: str = "", brand: str = "justmemedia") -> dict:
     """3-Agent Consensus Pipeline: Drafter -> Fact-Checker -> Hook/Format Optimizer -> Art Director.
 
     ``verified_block`` holds independently-verified/corrected facts. When present
     it is prepended to every agent's context and marked authoritative so a
     mistaken source article cannot propagate into the draft.
     """
+    resolved_brand = normalize_brand(brand)
+    brand_label = "LexSort" if resolved_brand == "lexsort" else "JustMeMedia"
+    brand_focus = (
+        "legal technology, evidentiary AI, local-first legal workflows, and practical automation for legal teams"
+        if resolved_brand == "lexsort"
+        else "local-first AI, developer tooling, independent media operations, and practical software engineering"
+    )
     # Independent verification overrides the raw source text. Put it first and
     # last so it wins over the (possibly wrong) source article.
     if verified_block:
@@ -2630,7 +2752,8 @@ def run_roundtable(provider_id: str, title: str, context: str, platform: str, to
 
     # Agent 1: Drafter
     drafter_sys = (
-        f"You are Agent 1 (The Drafter) for JustMeMedia. Brand voice: credible, practical, informed, zero hype.\n"
+        f"You are Agent 1 (The Drafter) for {brand_label} (focus: {brand_focus}). "
+        f"Brand voice: credible, practical, informed, zero hype.\n"
         f"{tone_instruction}"
     )
     if is_x:
@@ -2663,7 +2786,7 @@ def run_roundtable(provider_id: str, title: str, context: str, platform: str, to
 
     # Agent 2: Fact-Checker & Anti-Hype Guard
     checker_sys = (
-        "You are Agent 2 (The Fact-Checker & Anti-Hype Guard) for JustMeMedia. "
+        f"You are Agent 2 (The Fact-Checker & Anti-Hype Guard) for {brand_label}. "
         "Your job is to verify claims against the INDEPENDENT VERIFIED FACTS supplied above, "
         "which override the original source article. If the source article contains an error "
         "that was corrected, you MUST use the corrected version. "
@@ -2681,7 +2804,7 @@ def run_roundtable(provider_id: str, title: str, context: str, platform: str, to
 
     # Agent 3: Social Hook & Formatting Optimizer
     hook_sys = (
-        f"You are Agent 3 (The Social Media Strategist). Brand: JustMeMedia.\n"
+        f"You are Agent 3 (The Social Media Strategist). Brand: {brand_label}.\n"
         f"Your job is to craft a magnetic first line (hook), ensure optimal spacing for mobile reading, "
         f"and append an engaging closing question plus relevant hashtags.\n"
         f"{tone_instruction}"
@@ -2756,10 +2879,10 @@ def check_scheduled_drafts() -> list[dict]:
     try:
         with db() as conn:
             cur = conn.execute(
-                """SELECT id, title, platform, scheduled_for, status 
+                """SELECT id, title, platform, brand, scheduled_for, status 
                    FROM drafts 
                    WHERE scheduled_for != '' 
-                     AND scheduled_for <= ? 
+                     AND REPLACE(SUBSTR(scheduled_for, 1, 16), 'T', ' ') <= ? 
                      AND status IN ('Draft', 'Approved')
                      AND (notified_at IS NULL OR notified_at = '')""",
                 (now_str,)
@@ -2820,11 +2943,11 @@ def auto_publish_scheduled_drafts() -> list[dict]:
     try:
         with db() as conn:
             cur = conn.execute(
-                """SELECT id, title, body, platform, scheduled_for, status, auto_publish,
+                """SELECT id, title, body, platform, brand, scheduled_for, status, auto_publish,
                           image_prompt, media_url, source_url
                    FROM drafts
                    WHERE scheduled_for != ''
-                     AND scheduled_for <= ?
+                     AND REPLACE(SUBSTR(scheduled_for, 1, 16), 'T', ' ') <= ?
                      AND status = 'Approved'
                      AND auto_publish = 1""",
                 (now_str,)
@@ -2834,6 +2957,7 @@ def auto_publish_scheduled_drafts() -> list[dict]:
         for r in rows:
             draft_id = r["id"]
             platform = r.get("platform", "")
+            brand = normalize_brand(r.get("brand", "justmemedia"))
             title = r.get("title", "")
             body = r.get("body", "")
             image_url = r.get("media_url", "") or r.get("image_prompt", "")
@@ -2846,6 +2970,7 @@ def auto_publish_scheduled_drafts() -> list[dict]:
                 platform=platform,
                 image_url="",
                 media_url=image_url,
+                brand=brand,
             )
 
             if result.ok:
@@ -3012,28 +3137,208 @@ def _run_watchlist_check() -> dict:
     return scan
 
 
-def calculate_next_scrape_time() -> datetime:
-    """Calculate the next 6:30 AM scrape time."""
-    now = datetime.now()
-    today_630am = now.replace(hour=6, minute=30, second=0, microsecond=0)
-    if now < today_630am:
-        return today_630am
+def get_schedule_config() -> dict:
+    """Return the persisted daily automation schedule configuration."""
+    with db() as conn:
+        conn.execute("INSERT OR IGNORE INTO schedule_config(id) VALUES(1)")
+        row = conn.execute("SELECT * FROM schedule_config WHERE id = 1").fetchone()
+    cfg = dict(row) if row else {}
+    brands = [normalize_brand(b) for b in (cfg.get("daily_scan_brands") or "justmemedia").split(",") if b.strip()]
+    platforms = [p.strip() for p in (cfg.get("daily_scan_platforms") or "LinkedIn,X").split(",") if p.strip()]
+    return {
+        "daily_scan_enabled": bool(cfg.get("daily_scan_enabled", 1)),
+        "daily_scan_time": cfg.get("daily_scan_time", "06:30") or "06:30",
+        "brands": list(dict.fromkeys(brands)) or ["justmemedia"],
+        "platforms": list(dict.fromkeys(platforms)) or ["LinkedIn"],
+        "limit_per_feed": int(cfg.get("limit_per_feed") or 1),
+        "last_auto_scan_date": cfg.get("last_auto_scan_date", "") or "",
+        "updated_at": cfg.get("updated_at", "") or "",
+    }
+
+
+def update_schedule_config(updates: dict) -> dict:
+    """Validate and persist daily automation schedule settings."""
+    current = get_schedule_config()
+    enabled = 1 if bool(updates.get("daily_scan_enabled", current["daily_scan_enabled"])) else 0
+    scan_time = str(updates.get("daily_scan_time", current["daily_scan_time"]) or "06:30").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", scan_time):
+        raise ApiError(400, "daily_scan_time must use 24-hour HH:MM format.")
+    raw_brands = updates.get("brands", current["brands"])
+    if isinstance(raw_brands, str):
+        raw_brands = [b.strip() for b in raw_brands.split(",") if b.strip()]
+    brands = [normalize_brand(str(b)) for b in (raw_brands or [])]
+    brands = list(dict.fromkeys(brands)) or ["justmemedia"]
+    raw_platforms = updates.get("platforms", current["platforms"])
+    if isinstance(raw_platforms, str):
+        raw_platforms = [p.strip() for p in raw_platforms.split(",") if p.strip()]
+    platforms = [str(p).strip() for p in (raw_platforms or []) if str(p).strip()] or ["LinkedIn"]
+    try:
+        limit_per_feed = max(1, min(5, int(updates.get("limit_per_feed", current["limit_per_feed"]))))
+    except (TypeError, ValueError):
+        raise ApiError(400, "limit_per_feed must be an integer between 1 and 5.") from None
+    stamp = now_iso()
+    with db() as conn:
+        conn.execute(
+            """UPDATE schedule_config
+               SET daily_scan_enabled=?, daily_scan_time=?, daily_scan_brands=?,
+                   daily_scan_platforms=?, limit_per_feed=?, updated_at=?
+               WHERE id = 1""",
+            (enabled, scan_time, ",".join(brands), ",".join(platforms), limit_per_feed, stamp),
+        )
+    return get_schedule_config()
+
+
+def trigger_daily_scan_jobs(manual: bool = False) -> dict:
+    """Enqueue durable feed_scan jobs for all configured brands and platforms."""
+    cfg = get_schedule_config()
+    today = local_date_str()
+    job_ids: list[int] = []
+    for brand in cfg["brands"]:
+        dedupe = "" if manual else f"daily_scan:{today}:{brand}"
+        jid = enqueue_job(
+            "feed_scan",
+            {
+                "limit_per_feed": cfg["limit_per_feed"],
+                "brand": brand,
+                "brands": [brand],
+                "platforms": cfg["platforms"],
+            },
+            dedupe_key=dedupe,
+        )
+        job_ids.append(jid)
+    if not manual:
+        with db() as conn:
+            conn.execute("UPDATE schedule_config SET last_auto_scan_date=?, updated_at=? WHERE id=1", (today, now_iso()))
+    return {"ok": True, "job_ids": job_ids, "brands": cfg["brands"], "platforms": cfg["platforms"], "date": today}
+
+
+def get_analytics_summary() -> dict:
+    """Return pipeline, brand, platform, job, and source-health metrics for the Analytics view."""
     from datetime import timedelta
-    return (now + timedelta(days=1)).replace(hour=6, minute=30, second=0, microsecond=0)
+    with db() as conn:
+        status_rows = conn.execute("SELECT status, COUNT(*) AS c FROM drafts GROUP BY status").fetchall()
+        by_status = {r["status"]: r["c"] for r in status_rows}
+        scheduled_upcoming = conn.execute(
+            "SELECT COUNT(*) AS c FROM drafts WHERE scheduled_for != '' AND status IN ('Draft', 'Approved')"
+        ).fetchone()["c"]
+        auto_armed = conn.execute(
+            "SELECT COUNT(*) AS c FROM drafts WHERE scheduled_for != '' AND status = 'Approved' AND auto_publish = 1"
+        ).fetchone()["c"]
+
+        platform_rows = conn.execute(
+            "SELECT platform, status, COUNT(*) AS c FROM drafts GROUP BY platform, status"
+        ).fetchall()
+        by_platform: dict[str, dict[str, int]] = {}
+        for r in platform_rows:
+            bucket = by_platform.setdefault(r["platform"] or "General", {"Draft": 0, "Approved": 0, "Published": 0, "Failed": 0, "total": 0})
+            bucket[r["status"]] = bucket.get(r["status"], 0) + r["c"]
+            bucket["total"] += r["c"]
+
+        brand_rows = conn.execute(
+            "SELECT COALESCE(NULLIF(brand, ''), 'justmemedia') AS brand, status, COUNT(*) AS c FROM drafts GROUP BY 1, status"
+        ).fetchall()
+        by_brand: dict[str, dict[str, int]] = {
+            b: {"Draft": 0, "Approved": 0, "Published": 0, "Failed": 0, "total": 0}
+            for b in SUPPORTED_BRANDS
+        }
+        for r in brand_rows:
+            b = normalize_brand(r["brand"])
+            bucket = by_brand.setdefault(b, {"Draft": 0, "Approved": 0, "Published": 0, "Failed": 0, "total": 0})
+            bucket[r["status"]] = bucket.get(r["status"], 0) + r["c"]
+            bucket["total"] += r["c"]
+
+        job_rows = conn.execute("SELECT kind, status, COUNT(*) AS c FROM jobs GROUP BY kind, status").fetchall()
+        jobs_summary: dict[str, int] = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "total": 0}
+        jobs_by_kind: dict[str, dict[str, int]] = {}
+        for r in job_rows:
+            jobs_summary[r["status"]] = jobs_summary.get(r["status"], 0) + r["c"]
+            jobs_summary["total"] += r["c"]
+            kb = jobs_by_kind.setdefault(r["kind"], {"queued": 0, "running": 0, "completed": 0, "failed": 0})
+            kb[r["status"]] = kb.get(r["status"], 0) + r["c"]
+
+        source_rows = conn.execute(
+            """SELECT feed_url, stories_seen, drafts_created, quality_total, quality_count, last_scan_at, last_error
+               FROM source_health ORDER BY drafts_created DESC, stories_seen DESC LIMIT 12"""
+        ).fetchall()
+        sources = []
+        for r in source_rows:
+            q_cnt = r["quality_count"] or 0
+            sources.append({
+                "feed_url": r["feed_url"],
+                "stories_seen": r["stories_seen"] or 0,
+                "drafts_created": r["drafts_created"] or 0,
+                "avg_quality": round((r["quality_total"] or 0) / q_cnt, 1) if q_cnt else None,
+                "last_scan_at": r["last_scan_at"] or "",
+                "last_error": r["last_error"] or "",
+            })
+
+        recent_published = [
+            dict(r) for r in conn.execute(
+                """SELECT id, title, platform, COALESCE(NULLIF(brand, ''), 'justmemedia') AS brand,
+                          live_url, published_at, views, engagements
+                   FROM drafts WHERE status = 'Published'
+                   ORDER BY COALESCE(NULLIF(published_at, ''), updated_at) DESC LIMIT 10"""
+            ).fetchall()
+        ]
+
+        today_dt = datetime.now().date()
+        days = [(today_dt - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(13, -1, -1)]
+        created_rows = conn.execute(
+            "SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*) AS c FROM drafts WHERE created_at >= ? GROUP BY d",
+            (days[0],),
+        ).fetchall()
+        pub_rows = conn.execute(
+            "SELECT SUBSTR(COALESCE(NULLIF(published_at, ''), updated_at), 1, 10) AS d, COUNT(*) AS c FROM drafts WHERE status='Published' AND COALESCE(NULLIF(published_at, ''), updated_at) >= ? GROUP BY d",
+            (days[0],),
+        ).fetchall()
+        created_map = {r["d"]: r["c"] for r in created_rows}
+        pub_map = {r["d"]: r["c"] for r in pub_rows}
+        daily_activity = [{"date": d, "drafted": created_map.get(d, 0), "published": pub_map.get(d, 0)} for d in days]
+
+    finished = jobs_summary["completed"] + jobs_summary["failed"]
+    success_rate = round((jobs_summary["completed"] / finished) * 100, 1) if finished else 100.0
+    return {
+        "pipeline": {
+            "total": sum(by_status.values()),
+            "draft": by_status.get("Draft", 0),
+            "approved": by_status.get("Approved", 0),
+            "published": by_status.get("Published", 0),
+            "failed": by_status.get("Failed", 0),
+            "scheduled_upcoming": scheduled_upcoming,
+            "auto_publish_armed": auto_armed,
+        },
+        "by_platform": by_platform,
+        "by_brand": by_brand,
+        "jobs": {**jobs_summary, "success_rate": success_rate, "by_kind": jobs_by_kind},
+        "sources": sources,
+        "recent_published": recent_published,
+        "daily_activity": daily_activity,
+        "schedule": get_schedule_config(),
+    }
+
+
+def calculate_next_scrape_time() -> datetime:
+    """Calculate the next configured daily scrape time."""
+    cfg = get_schedule_config()
+    hh, mm = (int(x) for x in cfg["daily_scan_time"].split(":", 1))
+    now = datetime.now()
+    today_target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if now < today_target:
+        return today_target
+    from datetime import timedelta
+    return (now + timedelta(days=1)).replace(hour=hh, minute=mm, second=0, microsecond=0)
 
 
 def _daily_scrape_loop() -> None:
-    """Background loop that queues the content scraper at 6:30 AM daily."""
+    """Check every 60s whether today's scheduled feed scan is due and queue it."""
     while True:
-        next_run = calculate_next_scrape_time()
-        wait_seconds = (next_run - datetime.now()).total_seconds()
-        if wait_seconds > 0:
-            print(f"[ContentOS Daily Scraper] Next scrape scheduled for {next_run.strftime('%Y-%m-%d %H:%M')}")
-            time.sleep(wait_seconds)
-        # Queue the scan durably; the job runner owns execution and retries.
         try:
-            job_id = enqueue_job("feed_scan", {"limit_per_feed": 1})
-            print(f"[ContentOS Daily Scraper] ✅ Queued feed scan job {job_id}")
+            cfg = get_schedule_config()
+            today = local_date_str()
+            now_hhmm = datetime.now().strftime("%H:%M")
+            if cfg["daily_scan_enabled"] and cfg["last_auto_scan_date"] != today and now_hhmm >= cfg["daily_scan_time"]:
+                res = trigger_daily_scan_jobs(manual=False)
+                print(f"[ContentOS Daily Scraper] ✅ Queued daily scan jobs {res['job_ids']} for {res['brands']}")
         except Exception as exc:
             print(f"[ContentOS Daily Scraper] ⚠ Could not queue scrape: {exc}")
         time.sleep(60)
@@ -3677,7 +3982,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(list_jobs(query.get("status", [""])[0], query.get("limit", [50])[0]))
                 return
             if path == "/api/credential-status":
-                self.send_json({"ok": True, "configured": credential_status()})
+                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary()})
+                return
+            if path == "/api/schedule-config":
+                self.send_json({"ok": True, "config": get_schedule_config()})
+                return
+            if path == "/api/analytics":
+                self.send_json({"ok": True, **get_analytics_summary()})
                 return
             if path == "/api/status":
                 self.send_json({"database": str(DB_PATH), "project_root": _ROOT, "ollama": ollama_info()})
@@ -4074,7 +4385,15 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/credentials":
                 save_secure_key(string_field(payload, "key"), string_field(payload, "value"))
-                self.send_json({"ok": True, "configured": credential_status()})
+                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary()})
+                return
+            if path == "/api/schedule-config":
+                cfg = update_schedule_config(payload)
+                self.send_json({"ok": True, "config": cfg})
+                return
+            if path == "/api/schedule-run-now":
+                res = trigger_daily_scan_jobs(manual=True)
+                self.send_json(res, 201)
                 return
             if path.startswith("/api/jobs/") and path.endswith("/retry"):
                 job_id = int(path.split("/")[3])
@@ -4171,6 +4490,7 @@ class Handler(BaseHTTPRequestHandler):
                     platform=d.get("platform", ""),
                     image_url="",
                     media_url=d.get("media_url", ""),
+                    brand=normalize_brand(d.get("brand", "justmemedia")),
                 )
                 if result.ok:
                     with db() as conn:
@@ -4514,6 +4834,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = string_field(payload, "url")
                 snippet = string_field(payload, "snippet")
                 platform = string_field(payload, "platform") or "LinkedIn"
+                brand = normalize_brand(string_field(payload, "brand"))
                 tone = string_field(payload, "tone") or "thought_leadership"
                 provider = string_field(payload, "provider")
                 if not provider or provider == "none":
@@ -4551,7 +4872,7 @@ class Handler(BaseHTTPRequestHandler):
                     deep_text = extract_article_text(url) if url else ""
                     context = deep_text if deep_text and not deep_text.startswith("(") else (snippet or title)
 
-                res = run_roundtable(provider, title, context, platform, tone=tone, source_url=url, verified_block=verified_block)
+                res = run_roundtable(provider, title, context, platform, tone=tone, source_url=url, verified_block=verified_block, brand=brand)
                 quality_report = evaluate_draft_quality(title, res["final_post"], platform, url, verification_report)
                 verification_report["quality"] = quality_report
                 verification_report["visual"] = {"logo_plan": res.get("logo_plan", {})}
@@ -4572,7 +4893,7 @@ class Handler(BaseHTTPRequestHandler):
                                 available_logos = (res.get("logo_plan") or {}).get("available") or []
                                 if available_logos:
                                     composed = compose_branded_image(
-                                        img_res["filename"], title, available_logos[0]["id"], available_logos[0].get("label", ""), url
+                                        img_res["filename"], title, available_logos[0]["id"], available_logos[0].get("label", ""), url, brand=brand
                                     )
                                     if composed.get("ok"):
                                         media_url = composed["url"]
@@ -4595,13 +4916,13 @@ class Handler(BaseHTTPRequestHandler):
                     existing = None
                     if url:
                         existing = conn.execute(
-                            "SELECT id, title, body, platform, image_prompt, media_url, status, scheduled_for FROM drafts WHERE source_url = ? AND status IN ('Draft', 'Approved')",
-                            (url,)
+                            "SELECT id, title, body, platform, brand, image_prompt, media_url, status, scheduled_for FROM drafts WHERE source_url = ? AND brand = ? AND status IN ('Draft', 'Approved')",
+                            (url, brand)
                         ).fetchone()
                     if not existing:
                         existing = conn.execute(
-                            "SELECT id, title, body, platform, image_prompt, media_url, status, scheduled_for FROM drafts WHERE title = ? AND platform = ? AND status IN ('Draft', 'Approved')",
-                            (title[:200], platform[:40])
+                            "SELECT id, title, body, platform, brand, image_prompt, media_url, status, scheduled_for FROM drafts WHERE title = ? AND platform = ? AND brand = ? AND status IN ('Draft', 'Approved')",
+                            (title[:200], platform[:40], brand)
                         ).fetchone()
                     if existing:
                         d = dict(existing)
@@ -4613,6 +4934,7 @@ class Handler(BaseHTTPRequestHandler):
                             "title": d["title"],
                             "body": d["body"],
                             "platform": d["platform"],
+                            "brand": d.get("brand", brand),
                             "image_prompt": d["image_prompt"],
                             "media_url": d["media_url"],
                             "scheduled_for": d["scheduled_for"],
@@ -4620,9 +4942,9 @@ class Handler(BaseHTTPRequestHandler):
                         }, 200)
                         return
                     cur = conn.execute(
-                        """INSERT INTO drafts(title, body, platform, status, image_prompt, source_url, media_url, scheduled_for, verification_report, created_at, updated_at)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                        (title[:200], res["final_post"], platform[:40], "Draft", res["image_prompt"], url, media_url, scheduled_for,
+                        """INSERT INTO drafts(title, body, platform, brand, status, image_prompt, source_url, media_url, scheduled_for, verification_report, created_at, updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (title[:200], res["final_post"], platform[:40], brand, "Draft", res["image_prompt"], url, media_url, scheduled_for,
                          json.dumps(verification_report) if verification_report else "", stamp, stamp)
                     )
                     draft_id = cur.lastrowid
@@ -4636,6 +4958,7 @@ class Handler(BaseHTTPRequestHandler):
                     "scheduled_for": scheduled_for,
                     "verification": verification_report,
                     "platform": platform,
+                    "brand": brand,
                     "status": "Draft"
                 }, 201)
                 return
@@ -4654,10 +4977,11 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/drafts/") and path.endswith("/update"):
                 draft_id = int(path.split("/")[3])
                 body_html = payload.get("body_html")
+                brand_val = normalize_brand(string_field(payload, "brand")) if "brand" in payload else None
                 stamp = now_iso()
                 with db() as conn:
                     # Snapshot the current version (including formatting) before overwriting
-                    cur = conn.execute("SELECT title, body, body_html, platform, image_prompt, tags FROM drafts WHERE id = ?", (draft_id,))
+                    cur = conn.execute("SELECT title, body, body_html, platform, brand, image_prompt, tags FROM drafts WHERE id = ?", (draft_id,))
                     current = cur.fetchone()
                     if current:
                         vcur = conn.execute("SELECT COALESCE(MAX(version_number), 0) + 1 AS next_v FROM draft_versions WHERE draft_id = ?", (draft_id,))
@@ -4667,12 +4991,13 @@ class Handler(BaseHTTPRequestHandler):
                                VALUES(?,?,?,?,?,?,?,?,?)""",
                             (draft_id, next_v, current["title"], current["body"], current["body_html"], current["platform"], current["image_prompt"], current["tags"], stamp)
                         )
+                    target_brand = brand_val or (current["brand"] if current else "justmemedia") or "justmemedia"
                     if isinstance(body_html, str):
-                        conn.execute("UPDATE drafts SET title=?, body=?, body_html=?, platform=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
-                                     (payload["title"], payload["body"], body_html, payload["platform"], payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
+                        conn.execute("UPDATE drafts SET title=?, body=?, body_html=?, platform=?, brand=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
+                                     (payload["title"], payload["body"], body_html, payload["platform"], target_brand, payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
                     else:
-                        conn.execute("UPDATE drafts SET title=?, body=?, platform=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
-                                     (payload["title"], payload["body"], payload["platform"], payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
+                        conn.execute("UPDATE drafts SET title=?, body=?, platform=?, brand=?, tags=?, image_prompt=?, media_url=?, status='Draft', scheduled_for='', auto_publish=0, publish_error='', updated_at=? WHERE id=?",
+                                     (payload["title"], payload["body"], payload["platform"], target_brand, payload["tags"], payload["image_prompt"], payload["media_url"], stamp, draft_id))
                 self.send_json({"ok": True})
                 return
 
@@ -4974,6 +5299,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = string_field(payload, "body")
                 body_html = string_field(payload, "body_html")
                 platform = string_field(payload, "platform") or "General"
+                brand = normalize_brand(string_field(payload, "brand"))
                 image_prompt = string_field(payload, "image_prompt")
                 source_url = string_field(payload, "source_url")
                 media_url = string_field(payload, "media_url")
@@ -4986,28 +5312,29 @@ class Handler(BaseHTTPRequestHandler):
                     existing = None
                     if source_url:
                         existing = conn.execute(
-                            "SELECT id, title, body, body_html, platform, image_prompt, media_url, status, scheduled_for, tags FROM drafts WHERE source_url = ? AND status IN ('Draft', 'Approved')",
-                            (source_url,)
+                            "SELECT id, title, body, body_html, platform, brand, image_prompt, media_url, status, scheduled_for, tags FROM drafts WHERE source_url = ? AND brand = ? AND status IN ('Draft', 'Approved')",
+                            (source_url, brand)
                         ).fetchone()
-                    # 2. Fallback: check for same title + platform (manual Studio drafts)
+                    # 2. Fallback: check for same title + platform + brand (manual Studio drafts)
                     if not existing:
                         existing = conn.execute(
-                            "SELECT id, title, body, body_html, platform, image_prompt, media_url, status, scheduled_for, tags FROM drafts WHERE title = ? AND platform = ? AND status IN ('Draft', 'Approved')",
-                            (title[:200], platform[:40])
+                            "SELECT id, title, body, body_html, platform, brand, image_prompt, media_url, status, scheduled_for, tags FROM drafts WHERE title = ? AND platform = ? AND brand = ? AND status IN ('Draft', 'Approved')",
+                            (title[:200], platform[:40], brand)
                         ).fetchone()
                     if existing:
                         d = dict(existing)
                         log_activity("draft_dedup", "draft", d["id"], f"Duplicate prevented for: {d['title'][:60]}")
                         self.send_json({"ok": True, "id": d["id"], "dedup": True,
                                         "title": d["title"], "body": d["body"], "body_html": d.get("body_html", ""),
-                                        "platform": d["platform"], "image_prompt": d["image_prompt"],
+                                        "platform": d["platform"], "brand": d.get("brand", brand),
+                                        "image_prompt": d["image_prompt"],
                                         "media_url": d["media_url"], "scheduled_for": d["scheduled_for"],
                                         "status": d["status"]})
                         return
                     cur = conn.execute(
-                        """INSERT INTO drafts(title, body, body_html, platform, status, image_prompt, source_url, media_url, scheduled_for, tags, created_at, updated_at)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (title[:200], body, body_html, platform[:40], "Draft", image_prompt, source_url, media_url, scheduled_for, tags, stamp, stamp)
+                        """INSERT INTO drafts(title, body, body_html, platform, brand, status, image_prompt, source_url, media_url, scheduled_for, tags, created_at, updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (title[:200], body, body_html, platform[:40], brand, "Draft", image_prompt, source_url, media_url, scheduled_for, tags, stamp, stamp)
                     )
                     draft_id = cur.lastrowid
                     # Save initial version
@@ -5162,8 +5489,7 @@ NOTIFICATIONS_ENABLED = False
 
 def main():
     connect_db().close()
-    if NOTIFICATIONS_ENABLED:
-        start_scheduler_daemon()
+    start_scheduler_daemon()
     start_daily_scrape_daemon()
     start_job_runner_daemon()
     try:

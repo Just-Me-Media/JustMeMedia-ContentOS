@@ -71,7 +71,7 @@ if ! server_is_current || ! grep -q "CONTENTOS_LOAD_KEYS" "$PLIST" 2>/dev/null; 
   <key>StandardOutPath</key><string>$LOG_DIR/server.stdout.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/server.stderr.log</string>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><false/>
+  <key>KeepAlive</key><true/>
 </dict>
 </plist>
 PLISTEOF

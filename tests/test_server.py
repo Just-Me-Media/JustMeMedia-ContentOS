@@ -1275,5 +1275,85 @@ class TestApprovalSafety(unittest.TestCase):
             svg_bytes = (tmp_dir / result["filename"]).read_bytes()
             self.assertIn(b"example.com/source", svg_bytes)
 
+    def test_call_ai_falls_back_to_ollama_on_429(self):
+        calls = []
+
+        def fake_single(pid, prompt, system_prompt=""):
+            calls.append(pid)
+            if pid.startswith("gemini:"):
+                raise RuntimeError("Google Gemini API Error 429: RESOURCE_EXHAUSTED")
+            return "fallback reply"
+
+        with patch.object(s, "ollama_info", return_value={"available": True, "models": ["llama3.2:latest"]}), \
+             patch.object(s, "_call_ai_single", side_effect=fake_single):
+            out = s.call_ai("gemini:gemini-3.8-flash", "hello")
+        self.assertEqual(out, "fallback reply")
+        self.assertEqual(calls[0], "gemini:gemini-3.8-flash")
+        self.assertIn("ollama:llama3.2:latest", calls)
+
+    def test_brand_credentials_fallback_and_isolation(self):
+        from app.platforms import brand_env, is_platform_configured
+        with patch.dict(os.environ, {
+            "CONTENTOS_X_ACCESS_TOKEN": "base_x",
+            "CONTENTOS_LEXSORT_LINKEDIN_ACCESS_TOKEN": "lex_li",
+        }, clear=True):
+            self.assertEqual(brand_env("justmemedia", "CONTENTOS_X_ACCESS_TOKEN"), "base_x")
+            self.assertEqual(brand_env("lexsort", "CONTENTOS_X_ACCESS_TOKEN"), "base_x")
+            self.assertEqual(brand_env("lexsort", "CONTENTOS_LINKEDIN_ACCESS_TOKEN"), "lex_li")
+            self.assertFalse(is_platform_configured("linkedin", brand="justmemedia"))
+            self.assertTrue(is_platform_configured("linkedin", brand="lexsort"))
+
+    def test_auto_publish_respects_approval_and_iso_t_timestamp(self):
+        from app.platforms import PublishResult
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "test.db"
+            s.connect_db().close()
+            try:
+                stamp = s.now_iso()
+                with s.db() as conn:
+                    conn.execute(
+                        "INSERT INTO drafts(title, body, platform, brand, status, scheduled_for, auto_publish, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        ("Approved ISO", "Body", "X", "lexsort", "Approved", "2020-01-01T08:00", 1, stamp, stamp),
+                    )
+                    conn.execute(
+                        "INSERT INTO drafts(title, body, platform, brand, status, scheduled_for, auto_publish, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        ("Unapproved Draft", "Body", "X", "justmemedia", "Draft", "2020-01-01T08:00", 1, stamp, stamp),
+                    )
+                with patch.object(s, "platform_publish", return_value=PublishResult(ok=True, platform="x", post_id="123", live_url="https://x.com/i/status/123")) as mock_pub:
+                    res = s.auto_publish_scheduled_drafts()
+                self.assertEqual(len(res), 1)
+                self.assertEqual(mock_pub.call_args.kwargs["brand"], "lexsort")
+                with s.db() as conn:
+                    rows = {r["title"]: r["status"] for r in conn.execute("SELECT title, status FROM drafts").fetchall()}
+                self.assertEqual(rows["Approved ISO"], "Published")
+                self.assertEqual(rows["Unapproved Draft"], "Draft")
+            finally:
+                s.DB_PATH = orig
+
+    def test_schedule_config_and_analytics_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "test.db"
+            s.connect_db().close()
+            try:
+                cfg = s.update_schedule_config({
+                    "daily_scan_enabled": True,
+                    "daily_scan_time": "07:15",
+                    "brands": ["justmemedia", "lexsort"],
+                    "platforms": ["LinkedIn", "X"],
+                    "limit_per_feed": 2,
+                })
+                self.assertEqual(cfg["daily_scan_time"], "07:15")
+                self.assertEqual(cfg["brands"], ["justmemedia", "lexsort"])
+                scan = s.trigger_daily_scan_jobs(manual=False)
+                self.assertEqual(len(scan["job_ids"]), 2)
+                analytics = s.get_analytics_summary()
+                self.assertEqual(analytics["jobs"]["queued"], 2)
+                self.assertIn("justmemedia", analytics["by_brand"])
+                self.assertIn("lexsort", analytics["by_brand"])
+            finally:
+                s.DB_PATH = orig
+
 if __name__ == "__main__":
     unittest.main()

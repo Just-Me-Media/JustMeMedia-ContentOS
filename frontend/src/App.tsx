@@ -6,6 +6,7 @@ import Discover from './views/Discover';
 import Studio from './views/Studio';
 import Queue from './views/Queue';
 import Calendar from './views/Calendar';
+import Analytics from './views/Analytics';
 import GithubWeekly from './views/GithubWeekly';
 import Watchlist from './views/Watchlist';
 import Settings from './views/Settings';
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/studio" element={<Studio />} />
           <Route path="/queue" element={<Queue />} />
           <Route path="/calendar" element={<Calendar />} />
+          <Route path="/analytics" element={<Analytics />} />
           <Route path="/github" element={<GithubWeekly />} />
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/settings" element={<Settings />} />

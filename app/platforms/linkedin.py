@@ -17,24 +17,24 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env
 
 LINKEDIN_API = "https://api.linkedin.com/v2"
-LINKEDIN_OG_API = "https://api.linkedin.com/v2/ugcPosts"
+LINKEDIN_REST_POSTS = "https://api.linkedin.com/rest/posts"
+LINKEDIN_VERSION = "202401"
 
 
-def _token() -> str:
-    return os.environ.get("CONTENTOS_LINKEDIN_ACCESS_TOKEN",
-                          os.environ.get("LINKEDIN_ACCESS_TOKEN", "")).strip()
+def _token(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN")
 
 
-def _org_urn() -> str:
-    return os.environ.get("CONTENTOS_LINKEDIN_ORGANIZATION_URN", "").strip()
+def _org_urn(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_LINKEDIN_ORGANIZATION_URN")
 
 
-def _author_urn() -> str:
+def _author_urn(brand: str = "justmemedia") -> str:
     """Return the author URN from the access token's profile."""
-    tok = _token()
+    tok = _token(brand)
     if not tok:
         return ""
     try:
@@ -50,7 +50,7 @@ def _author_urn() -> str:
         return ""
 
 
-def _upload_image(token: str, image_url: str) -> str:
+def _upload_image(token: str, image_url: str, owner: str = "") -> str:
     """Upload an image to LinkedIn and return the media URN."""
     if not image_url:
         return ""
@@ -58,7 +58,7 @@ def _upload_image(token: str, image_url: str) -> str:
         # Step 1: Register upload
         register_body = json.dumps({
             "registerUploadRequest": {
-                "owner": _author_urn(),
+                "owner": owner,
                 "recipes": ["urn:li:digitalmediaRecipe:feedshare-image"],
                 "serviceProvider": "urn:li:contentMedia:feedshare-image",
                 "name": "ContentOS upload",
@@ -99,22 +99,24 @@ def _upload_image(token: str, image_url: str) -> str:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
-    """Publish a post to LinkedIn via the UGC Posts API."""
-    token = _token()
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
+    """Publish a post to LinkedIn via the REST Posts API."""
+    token = _token(brand)
     if not token:
         return PublishResult(ok=False, platform="linkedin",
                              error="LinkedIn access token not configured")
 
-    author = _org_urn() or _author_urn()
+    author = _org_urn(brand) or _author_urn(brand)
     if not author:
         return PublishResult(ok=False, platform="linkedin",
                              error="Could not resolve LinkedIn author URN")
 
     # Upload image if provided
-    image_urn = _upload_image(token, image_url) if image_url else ""
+    img_source = image_url or media_url
+    image_urn = _upload_image(token, img_source, author) if img_source.startswith(("http://", "https://")) else ""
 
-    # Build the UGC post payload
+    # Build the REST post payload
     share_text = body
     if title:
         share_text = f"{title}\n\n{body}"
@@ -122,32 +124,41 @@ def publish(draft_id: int, title: str, body: str,
     post_body: dict = {
         "author": author,
         "commentary": share_text,
-        "visibility": "CONTRIBUTORS" if author.startswith("urn:li:organization") else "PUBLIC",
-        "distribution": {"feedDistribution": "MAIN_FEED"},
+        "visibility": "PUBLIC",
+        "distribution": {
+            "feedDistribution": "MAIN_FEED",
+            "targetEntities": [],
+            "thirdPartyDistributionChannels": [],
+        },
+        "lifecycleState": "PUBLISHED",
+        "isReshareDisabledByAuthor": False,
     }
     if image_urn:
-        post_body["media"] = {
-            "media": image_urn,
-            "description": title,
-            "title": title,
+        post_body["content"] = {
+            "media": {
+                "id": image_urn,
+                "title": title[:200],
+            }
         }
 
     data = json.dumps(post_body).encode()
     req = urllib.request.Request(
-        f"{LINKEDIN_OG_API}/posts",
+        LINKEDIN_REST_POSTS,
         data=data,
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "LinkedIn-Version": LINKEDIN_VERSION,
             "X-Restli-Protocol-Version": "2.0.0",
         },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            result = json.loads(resp.read().decode())
-        post_id = result.get("id", "")
+            raw = resp.read().decode()
+            result = json.loads(raw) if raw.strip() else {}
+            post_id = result.get("id") or resp.headers.get("x-restli-id", "")
         live_url = f"https://www.linkedin.com/feed/update/{post_id}/" if post_id else ""
         return PublishResult(ok=True, platform="linkedin",
                              post_id=post_id, live_url=live_url)

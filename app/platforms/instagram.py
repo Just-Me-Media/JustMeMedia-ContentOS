@@ -20,18 +20,23 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env
 
 FB_API = "https://graph.facebook.com/v19.0"
 
 
-def _token() -> str:
-    return os.environ.get("CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN",
-                          os.environ.get("FACEBOOK_PAGE_ACCESS_TOKEN", "")).strip()
+def _token(brand: str = "justmemedia") -> str:
+    return brand_env(
+        brand,
+        "CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN",
+        "CONTENTOS_INSTAGRAM_ACCESS_TOKEN",
+        "FACEBOOK_PAGE_ACCESS_TOKEN",
+        "INSTAGRAM_ACCESS_TOKEN",
+    )
 
 
-def _page_id() -> str:
-    return os.environ.get("CONTENTOS_FACEBOOK_PAGE_ID", "").strip()
+def _page_id(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_FACEBOOK_PAGE_ID")
 
 
 def _ig_user_id(token: str, page_id: str) -> str:
@@ -86,14 +91,15 @@ def _publish_container(ig_user: str, token: str, container_id: str) -> str:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
     """Publish a post to Instagram via the Graph API."""
-    token = _token()
+    token = _token(brand)
     if not token:
         return PublishResult(ok=False, platform="instagram",
                              error="Facebook Page Access Token not configured (Instagram uses the same token)")
 
-    page_id = _page_id()
+    page_id = _page_id(brand)
     if not page_id:
         return PublishResult(ok=False, platform="instagram",
                              error="CONTENTOS_FACEBOOK_PAGE_ID not set")

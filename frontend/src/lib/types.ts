@@ -4,6 +4,7 @@ export interface Draft {
   body: string;
   body_html?: string;
   platform: string;
+  brand?: string;
   status: 'Draft' | 'Approved' | 'Published' | 'Failed';
   image_prompt?: string;
   source_url?: string;
@@ -119,6 +120,59 @@ export interface SourceHealth {
   last_scan_at: string;
   last_success_at: string;
   last_error: string;
+}
+
+export interface ScheduleConfig {
+  daily_scan_enabled: boolean;
+  daily_scan_time: string;
+  brands: string[];
+  platforms: string[];
+  limit_per_feed: number;
+  last_auto_scan_date: string;
+  updated_at: string;
+}
+
+export interface AnalyticsData {
+  pipeline: {
+    total: number;
+    draft: number;
+    approved: number;
+    published: number;
+    failed: number;
+    scheduled_upcoming: number;
+    auto_publish_armed: number;
+  };
+  by_platform: Record<string, Record<string, number>>;
+  by_brand: Record<string, Record<string, number>>;
+  jobs: {
+    queued: number;
+    running: number;
+    completed: number;
+    failed: number;
+    total: number;
+    success_rate: number;
+    by_kind: Record<string, Record<string, number>>;
+  };
+  sources: Array<{
+    feed_url: string;
+    stories_seen: number;
+    drafts_created: number;
+    avg_quality: number | null;
+    last_scan_at: string;
+    last_error: string;
+  }>;
+  recent_published: Array<{
+    id: number;
+    title: string;
+    platform: string;
+    brand: string;
+    live_url: string;
+    published_at: string;
+    views: number;
+    engagements: number;
+  }>;
+  daily_activity: Array<{ date: string; drafted: number; published: number }>;
+  schedule: ScheduleConfig;
 }
 export interface WatchlistItem {
   id: number;

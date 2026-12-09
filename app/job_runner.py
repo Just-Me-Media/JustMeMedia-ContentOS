@@ -39,9 +39,12 @@ def _provider(payload: dict) -> str:
 
 def _queue_feed_scan(payload: dict) -> dict:
     from app.worker import get_active_feeds, is_url_already_processed
+    from app.platforms import normalize_brand
     queued = 0
     seen: set[str] = set()
     feed_urls = [str(payload["feed_url"])] if payload.get("feed_url") else get_active_feeds()
+    brands = payload.get("brands") or [payload.get("brand") or "justmemedia"]
+    platforms = payload.get("platforms") or [payload.get("platform") or "LinkedIn"]
     for feed_url in feed_urls:
         try:
             stories = fetch_rss_feed(feed_url, limit=int(payload.get("limit_per_feed", 1)))
@@ -55,14 +58,16 @@ def _queue_feed_scan(payload: dict) -> dict:
                     deduped_count += 1
                     continue
                 seen.add(url)
-                enqueue_job(
-                    "research_story",
-                    {"url": url, "title": story.get("title", ""), "snippet": story.get("snippet", ""),
-                     "provider": payload.get("provider")},
-                    dedupe_key=f"research:{url}",
-                )
-                queued += 1
-                feed_queued += 1
+                for raw_brand in brands:
+                    brand = normalize_brand(str(raw_brand))
+                    enqueue_job(
+                        "research_story",
+                        {"url": url, "title": story.get("title", ""), "snippet": story.get("snippet", ""),
+                         "provider": payload.get("provider"), "brand": brand, "platforms": platforms},
+                        dedupe_key=f"research:{brand}:{url}",
+                    )
+                    queued += 1
+                    feed_queued += 1
             record_source_health(feed_url, len(stories), filtered_count, deduped_count, feed_queued)
         except Exception as exc:
             record_source_health(feed_url, error=str(exc))
@@ -100,25 +105,31 @@ def _run_research(payload: dict, parent_job_id: int) -> dict:
             "UPDATE sources SET raw_text=?, summary=?, retrieved_at=? WHERE url=?",
             (dossier[:20000], json.dumps(verification_report, ensure_ascii=False), stamp, url),
         )
-    enqueue_job(
-        "draft_story",
-        {"url": url, "title": title, "context": dossier[:20000],
-         "verified_block": verified_block, "verification_report": verification_report,
-         "provider": provider, "platform": payload.get("platform", "LinkedIn")},
-        dedupe_key=f"draft:{url}:{payload.get('platform', 'LinkedIn')}",
-    )
-    return {"source_url": url, "draft_job_queued": True, "verification": verification_report}
+    from app.platforms import normalize_brand
+    brand = normalize_brand(str(payload.get("brand", "justmemedia")))
+    platforms = payload.get("platforms") or [payload.get("platform", "LinkedIn")]
+    for platform in platforms:
+        enqueue_job(
+            "draft_story",
+            {"url": url, "title": title, "context": dossier[:20000],
+             "verified_block": verified_block, "verification_report": verification_report,
+             "provider": provider, "platform": str(platform), "brand": brand},
+            dedupe_key=f"draft:{brand}:{url}:{platform}",
+        )
+    return {"source_url": url, "draft_job_queued": True, "brand": brand, "platforms": platforms, "verification": verification_report}
 
 
 def _run_draft(payload: dict, parent_job_id: int) -> dict:
+    from app.platforms import normalize_brand
     url = str(payload.get("url", "")).strip()
     title = str(payload.get("title", "Untitled"))[:200]
     platform = str(payload.get("platform", "LinkedIn"))[:40]
+    brand = normalize_brand(str(payload.get("brand", "justmemedia")))
     provider = _provider(payload)
     with db() as conn:
         existing = conn.execute(
-            "SELECT id FROM drafts WHERE source_url=? AND platform=? AND status IN ('Draft','Approved','Published') LIMIT 1",
-            (url, platform),
+            "SELECT id FROM drafts WHERE source_url=? AND platform=? AND brand=? AND status IN ('Draft','Approved','Published') LIMIT 1",
+            (url, platform, brand),
         ).fetchone()
         if existing:
             enqueue_job("quality_review", {"draft_id": existing["id"]}, dedupe_key=f"quality:{existing['id']}")
@@ -126,6 +137,7 @@ def _run_draft(payload: dict, parent_job_id: int) -> dict:
     result = run_roundtable(
         provider, title, str(payload.get("context", "")), platform,
         source_url=url, verified_block=str(payload.get("verified_block", "")),
+        brand=brand,
     )
     verification_report = dict(payload.get("verification_report") or {})
     quality = evaluate_draft_quality(title, result["final_post"], platform, url, verification_report)
@@ -134,9 +146,9 @@ def _run_draft(payload: dict, parent_job_id: int) -> dict:
     stamp = now_iso()
     with db() as conn:
         cur = conn.execute(
-            """INSERT INTO drafts(title,body,platform,status,image_prompt,source_url,verification_report,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
-            (title, result["final_post"], platform, "Draft", result["image_prompt"], url,
+            """INSERT INTO drafts(title,body,platform,brand,status,image_prompt,source_url,verification_report,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (title, result["final_post"], platform, brand, "Draft", result["image_prompt"], url,
              json.dumps(verification_report, ensure_ascii=False), stamp, stamp),
         )
         draft_id = int(cur.lastrowid)
@@ -172,7 +184,7 @@ def _run_quality_review(payload: dict, parent_job_id: int) -> dict:
 def _run_image_generation(payload: dict, parent_job_id: int) -> dict:
     draft_id = int(payload["draft_id"])
     with db() as conn:
-        row = conn.execute("SELECT id, title, image_prompt, media_url, source_url, verification_report FROM drafts WHERE id=?", (draft_id,)).fetchone()
+        row = conn.execute("SELECT id, title, brand, image_prompt, media_url, source_url, verification_report FROM drafts WHERE id=?", (draft_id,)).fetchone()
     if not row:
         raise ValueError(f"Draft {draft_id} was not found")
     if row["media_url"]:
@@ -196,7 +208,7 @@ def _run_image_generation(payload: dict, parent_job_id: int) -> dict:
         report = {}
     available_logos = ((report.get("visual") or {}).get("logo_plan") or {}).get("available") or []
     if available_logos:
-        composed = compose_branded_image(image["filename"], row["title"], available_logos[0]["id"], available_logos[0].get("label", ""), row["source_url"])
+        composed = compose_branded_image(image["filename"], row["title"], available_logos[0]["id"], available_logos[0].get("label", ""), row["source_url"], brand=row["brand"] or "justmemedia")
         if composed.get("ok"):
             media_url = composed["url"]
     with db() as conn:

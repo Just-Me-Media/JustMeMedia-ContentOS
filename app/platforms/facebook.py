@@ -16,18 +16,17 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env, load_media_bytes
 
 FB_API = "https://graph.facebook.com/v19.0"
 
 
-def _token() -> str:
-    return os.environ.get("CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN",
-                          os.environ.get("FACEBOOK_PAGE_ACCESS_TOKEN", "")).strip()
+def _token(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_FACEBOOK_PAGE_ACCESS_TOKEN", "FACEBOOK_PAGE_ACCESS_TOKEN")
 
 
-def _page_id() -> str:
-    return os.environ.get("CONTENTOS_FACEBOOK_PAGE_ID", "me").strip()
+def _page_id(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_FACEBOOK_PAGE_ID", default="me")
 
 
 def _upload_photo(token: str, image_url: str) -> str:
@@ -35,8 +34,9 @@ def _upload_photo(token: str, image_url: str) -> str:
     if not image_url:
         return ""
     try:
-        with urllib.request.urlopen(image_url, timeout=30) as resp:
-            img_data = resp.read()
+        img_data = load_media_bytes(image_url)
+        if not img_data:
+            return ""
         req = urllib.request.Request(
             f"{FB_API}/me/photos",
             data=img_data,
@@ -54,14 +54,15 @@ def _upload_photo(token: str, image_url: str) -> str:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
     """Publish a post to a Facebook Page."""
-    token = _token()
+    token = _token(brand)
     if not token:
         return PublishResult(ok=False, platform="facebook",
                              error="Facebook Page Access Token not configured")
 
-    page = _page_id()
+    page = _page_id(brand)
     message = body
     if title:
         message = f"{title}\n\n{body}"
