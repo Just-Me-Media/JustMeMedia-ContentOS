@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { 
   Settings as SettingsIcon, Shield, Database, Moon, Shuffle, 
-  RefreshCw, Loader2, CheckCircle, AlertCircle, Key, UserCheck,
+  RefreshCw, Loader2, CheckCircle, AlertCircle, Key, UserCheck, Save,
   Mail, ExternalLink, Copy
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -32,6 +32,9 @@ const CREDENTIAL_FIELDS: Record<string, CredentialField[]> = {
   replicate: [
     { key: 'REPLICATE_API_TOKEN', label: 'Replicate API Token', placeholder: 'r8_...', help: 'https://replicate.com', sensitive: true },
   ],
+  gemini: [
+    { key: 'GEMINI_API_KEY', label: 'Gemini API Key', placeholder: 'AIza...', help: 'https://aistudio.google.com/app/apikey', sensitive: true },
+  ],
 };
 
 export default function Settings() {
@@ -45,6 +48,8 @@ export default function Settings() {
     note?: string;
   }>({ ok: true, current_version: '1.0.0', latest_version: '1.0.0', up_to_date: true });
   const [checking, setChecking] = useState(false);
+  const [credentialStatus, setCredentialStatus] = useState<Record<string, boolean>>({});
+  const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<'update' | 'security' | 'accounts' | 'storage' | 'appearance'>('accounts');
   const { toast } = useToast();
 
@@ -65,7 +70,22 @@ export default function Settings() {
     }
   };
 
-  useEffect(() => { checkForUpdate(); }, []);
+  useEffect(() => {
+    checkForUpdate();
+    api.getCredentialStatus().then((data) => setCredentialStatus(data.configured || {})).catch(() => {});
+  }, []);
+  const saveCredential = async (key: string) => {
+    const value = (credentialValues[key] || '').trim();
+    if (!value) { toast('Enter a key before saving', 'error'); return; }
+    try {
+      const data = await api.saveCredential(key, value);
+      setCredentialStatus(data.configured || {});
+      setCredentialValues((prev) => ({ ...prev, [key]: '' }));
+      toast('Credential saved securely', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not save credential', 'error');
+    }
+  };
 
   const copyCredentials = (provider: string) => {
     const lines = CREDENTIAL_FIELDS[provider as keyof typeof CREDENTIAL_FIELDS]
@@ -174,22 +194,52 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                 <Key size={14} /> Image Generation
               </h2>
               <p className="text-[13px] text-sub mb-4 leading-relaxed">
-                Add API keys for cloud image generation (DALL-E 3, Stability AI, Replicate). 
+                Add API keys for cloud image generation (Gemini, DALL-E 3, Stability AI, Replicate).
                 Otherwise, ContentOS will use your local Draw Things installation.
               </p>
               
               <div className="space-y-4">
-                {(['openai', 'stability', 'replicate'] as const).map((provider) => (
+                {(['openai', 'gemini', 'stability', 'replicate'] as const).map((provider) => (
                   <div key={provider} className="border border-edge rounded-lg p-3">
                     <div className="flex items-center justify-between mb-2">
                       <h3 className="text-[13px] font-medium text-ink capitalize">
-                        {provider === 'replicate' ? 'Replicate (FLUX)' : provider}
+                        {provider === 'replicate' ? 'Replicate (FLUX)' : provider === 'gemini' ? 'Google Gemini (Nano Banana)' : provider}
                       </h3>
+                      {CREDENTIAL_FIELDS[provider][0].help && (
+                        <a
+                          href={CREDENTIAL_FIELDS[provider][0].help}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
+                        >
+                          Get API key <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                     <div className="bg-edge/30 rounded-lg p-3 mb-2">
                       <pre className="text-[11px] text-ink font-mono whitespace-pre-wrap">
 {`${CREDENTIAL_FIELDS[provider][0].key}=<your_api_key>`}
                       </pre>
+                    </div>
+                    <div className="flex gap-2 mb-2">
+                      <input
+                        type="password"
+                        value={credentialValues[CREDENTIAL_FIELDS[provider][0].key] || ''}
+                        onChange={(e) => setCredentialValues((prev) => ({ ...prev, [CREDENTIAL_FIELDS[provider][0].key]: e.target.value }))}
+                        placeholder={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Credential already saved — enter to replace' : 'Paste API key'}
+                        className="flex-1 rounded-lg border border-edge bg-surface px-3 py-2 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveCredential(CREDENTIAL_FIELDS[provider][0].key)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-2 text-[12px] font-semibold hover:bg-brand-600"
+                      >
+                        <Save size={13} /> Save
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-sub mb-2">
+                      Status: <span className={credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'text-emerald-600 font-semibold' : 'text-faint'}>{credentialStatus[CREDENTIAL_FIELDS[provider][0].key] ? 'Configured' : 'Not configured'}</span>
                     </div>
                     <button
                       onClick={() => copyCredentials(provider)}
@@ -199,6 +249,22 @@ CONTENTOS_X_ACCESS_TOKEN_SECRET=your_access_token_secret`}
                     </button>
                   </div>
                 ))}
+              </div>
+              <div className="mt-4 rounded-lg border border-edge bg-surface p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-[13px] font-medium text-ink">Draw Things (local)</h3>
+                  <a
+                    href="https://drawthings.ai/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-brand-600 hover:underline inline-flex items-center gap-1"
+                  >
+                    Get Draw Things <ExternalLink size={11} />
+                  </a>
+                </div>
+                <p className="text-[11px] text-sub mt-2 leading-relaxed">
+                  No API key is required. Open Draw Things → Settings → API Server, enable the HTTP server, and keep port 7860 on localhost.
+                </p>
               </div>
             </section>
 

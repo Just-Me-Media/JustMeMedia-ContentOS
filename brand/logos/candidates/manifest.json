@@ -1,0 +1,14 @@
+{
+  "status": "review_required",
+  "retrieved_at": "2026-11-28",
+  "candidates": [
+    {"id": "google", "file": "google.png", "source_url": "https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png", "format": "PNG"},
+    {"id": "microsoft", "file": "microsoft.png", "source_url": "https://uhf.microsoft.com/images/microsoft/RE1Mu3b.png", "format": "PNG"},
+    {"id": "nvidia", "file": "nvidia.png", "source_url": "https://brand.nvidia.com/", "asset_url": "https://cdn.prod.website-files.com/69cede87b0ada0c8b091c5db/69cede87b0ada0c8b091c780_Nvidea%20256x256.png", "format": "PNG"},
+    {"id": "huggingface", "file": "huggingface.svg", "source_url": "https://huggingface.co/front/assets/huggingface_logo-noborder.svg", "format": "SVG"},
+    {"id": "openai", "file": "openai.svg", "source_url": "https://openai.com/brand/", "asset_url": "https://openai.com/favicon.svg", "format": "SVG", "note": "Favicon candidate; confirm whether a full approved mark is preferred."},
+    {"id": "anthropic", "file": "anthropic.ico", "source_url": "https://www.anthropic.com/", "asset_url": "https://www.anthropic.com/favicon.ico", "format": "ICO", "note": "Favicon candidate; convert or replace with an approved brand asset before activation."},
+    {"id": "meta", "file": "meta.ico", "source_url": "https://about.meta.com/brand/resources/", "asset_url": "https://about.meta.com/favicon.ico", "format": "ICO", "note": "Favicon candidate; convert or replace with an approved brand asset before activation."}
+  ],
+  "missing": ["apple", "aws"]
+}

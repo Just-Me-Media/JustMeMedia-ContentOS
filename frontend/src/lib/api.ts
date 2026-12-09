@@ -20,7 +20,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  getStatus: () => request<{ database: string; ollama: unknown }>('/api/status'),
+  getJobs: (status = '', limit = 100) => request<import('./types').Job[]>(`/api/jobs?status=${encodeURIComponent(status)}&limit=${limit}`),
+  getCredentialStatus: () => request<{ ok: boolean; configured: Record<string, boolean> }>('/api/credential-status'),
+  saveCredential: (key: string, value: string) => request<{ ok: boolean; configured: Record<string, boolean> }>('/api/credentials', { method: 'POST', body: JSON.stringify({ key, value }) }),
+  retryJob: (id: number) => request<{ ok: boolean; status: string }>(`/api/jobs/${id}/retry`, { method: 'POST' }),
   getProviders: () => request<{ providers: Array<{ id: string; name: string }> }>('/api/providers'),
   checkUpdate: () => request<{ ok: boolean; current_version: string; latest_version: string; up_to_date: boolean; changelog?: string[]; download_url?: string; note?: string }>('/api/update'),
 
@@ -77,6 +80,10 @@ export const api = {
     request<import('./types').ImageResult>('/api/generate-image', {
       method: 'POST',
       body: JSON.stringify({ prompt, negative_prompt: negativePrompt, width, height, steps })
+    }),
+  composeImage: (filename: string, headline: string, logoId: string, sourceLabel?: string, sourceUrl?: string) =>
+    request<{ ok: boolean; filename: string; url: string }>('/api/compose-image', {
+      method: 'POST', body: JSON.stringify({ filename, headline, logo_id: logoId, source_label: sourceLabel, source_url: sourceUrl }),
     }),
   openMedia: (filename: string) =>
     request<{ ok: boolean }>('/api/open-media', { method: 'POST', body: JSON.stringify({ filename }) }),
@@ -143,6 +150,7 @@ export const api = {
 
   // Source Watchlist
   getWatchlist: () => request<{ ok: boolean; items: Array<{ id: number; url: string; label: string; category: string; enabled: number; last_checked: string; last_error: string }> }>('/api/watchlist'),
+  getSourceHealth: () => request<{ ok: boolean; sources: import('./types').SourceHealth[] }>('/api/source-health'),
   addWatchlistItem: (url: string, label?: string, category?: string) =>
     request<{ ok: boolean; item?: any }>('/api/watchlist/add', { method: 'POST', body: JSON.stringify({ url, label, category }) }),
   updateWatchlistItem: (url: string, updates: { label?: string; category?: string; enabled?: number }) =>

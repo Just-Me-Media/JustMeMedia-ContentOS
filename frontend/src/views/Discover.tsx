@@ -8,16 +8,27 @@ import {
 } from 'lucide-react';
 
 const FEEDS = [
-  { label: 'TechCrunch — Breaking News', url: 'https://techcrunch.com/feed/', group: 'Tech News' },
-  { label: 'The Verge — Gadgets & Culture', url: 'https://www.theverge.com/rss/index.xml', group: 'Tech News' },
-  { label: 'WIRED — Deep Tech & Science', url: 'https://www.wired.com/feed/rss', group: 'Tech News' },
-  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', group: 'Tech News' },
-  { label: 'Hacker News', url: 'https://news.ycombinator.com/rss', group: 'Aggregators' },
-  { label: 'Techmeme', url: 'https://www.techmeme.com/feed.xml', group: 'Aggregators' },
-  { label: 'MIT Technology Review', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', group: 'AI' },
   { label: 'Apple Developer News', url: 'https://developer.apple.com/news/rss/news.rss', group: 'Official' },
+  { label: 'Apple Newsroom', url: 'https://www.apple.com/newsroom/rss-feed.rss', group: 'Official' },
   { label: 'Google AI Blog', url: 'https://blog.google/technology/ai/rss/', group: 'Official' },
   { label: 'OpenAI News', url: 'https://openai.com/news/rss.xml', group: 'AI Labs' },
+  { label: 'Microsoft AI Blog', url: 'https://blogs.microsoft.com/ai/feed/', group: 'Official' },
+  { label: 'Apple Machine Learning Research', url: 'https://machinelearning.apple.com/rss.xml', group: 'Research' },
+  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', group: 'Technical Reporting' },
+  { label: 'MIT Technology Review — AI', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', group: 'Research' },
+  { label: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss', group: 'Research' },
+  { label: 'Nature — Machine Learning', url: 'https://www.nature.com/subjects/machine-learning.rss', group: 'Research' },
+  { label: 'AWS Machine Learning Blog', url: 'https://aws.amazon.com/blogs/machine-learning/feed/', group: 'Technical Reporting' },
+  { label: 'NVIDIA Developer Blog', url: 'https://developer.nvidia.com/blog/feed/', group: 'Technical Reporting' },
+  { label: 'Hugging Face Blog', url: 'https://huggingface.co/blog/feed.xml', group: 'Open Source AI' },
+  { label: 'Google Research', url: 'https://research.google/blog/rss/', group: 'Research' },
+  { label: 'Meta Engineering', url: 'https://engineering.fb.com/feed/', group: 'Engineering' },
+  { label: 'InfoQ AI & Machine Learning', url: 'https://feed.infoq.com/ai-ml', group: 'Engineering' },
+  { label: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/', group: 'Security' },
+  { label: 'Schneier on Security', url: 'https://www.schneier.com/feed/atom/', group: 'Security' },
+  { label: 'WIRED — AI', url: 'https://www.wired.com/feed/tag/ai/latest/rss', group: 'Reporting' },
+  { label: 'The Verge — AI', url: 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', group: 'Reporting' },
+  { label: 'TechCrunch — AI', url: 'https://techcrunch.com/category/artificial-intelligence/feed/', group: 'Reporting' },
 ];
 
 const PLATFORMS = ['LinkedIn', 'X', 'YouTube', 'Facebook', 'Instagram', 'General'];

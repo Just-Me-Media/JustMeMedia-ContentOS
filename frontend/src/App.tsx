@@ -9,6 +9,7 @@ import Calendar from './views/Calendar';
 import GithubWeekly from './views/GithubWeekly';
 import Watchlist from './views/Watchlist';
 import Settings from './views/Settings';
+import Jobs from './views/Jobs';
 import FirstTimeSetup from './components/FirstTimeSetup';
 
 export default function App() {
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/queue" element={<Queue />} />
           <Route path="/calendar" element={<Calendar />} />
           <Route path="/github" element={<GithubWeekly />} />
+          <Route path="/jobs" element={<Jobs />} />
           <Route path="/settings" element={<Settings />} />
         </Route>
       </Routes>

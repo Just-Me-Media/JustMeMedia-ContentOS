@@ -66,7 +66,7 @@ ContentOS works in full manual mode with zero APIs. To enable automated AI draft
 
 1. Open your terminal and navigate to the project directory:
    ```bash
-   cd ~/Desktop/JUST_ME_MEDIA_VAULT/02_ACTIVE_PROJECTS/JustMeMedia_ContentOS/JustMeMedia_ContentOS
+   cd /path/to/JustMeMedia_ContentOS
    ```
 2. Start the ContentOS server:
    ```bash

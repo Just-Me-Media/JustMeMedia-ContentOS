@@ -3,26 +3,38 @@ import { useNavigate } from 'react-router-dom';
 import { Rss, Plus, Search, Trash2, Edit3, Save, X, ExternalLink, RefreshCw, Loader2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../components/Toast';
-import type { WatchlistItem } from '../lib/types';
+import type { WatchlistItem, SourceHealth } from '../lib/types';
 
 const DEFAULT_CATEGORIES = ['Tech News', 'AI', 'Official', 'Aggregators', 'Research', 'Other'];
 
 const PRESET_FEEDS = [
-  { label: 'TechCrunch — Breaking News', url: 'https://techcrunch.com/feed/', category: 'Tech News' },
-  { label: 'The Verge — Gadgets & Culture', url: 'https://www.theverge.com/rss/index.xml', category: 'Tech News' },
-  { label: 'WIRED — Deep Tech & Science', url: 'https://www.wired.com/feed/rss', category: 'Tech News' },
-  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', category: 'Tech News' },
-  { label: 'Hacker News', url: 'https://news.ycombinator.com/rss', category: 'Aggregators' },
-  { label: 'Techmeme', url: 'https://www.techmeme.com/feed.xml', category: 'Aggregators' },
-  { label: 'MIT Technology Review — AI', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', category: 'AI' },
   { label: 'Apple Developer News', url: 'https://developer.apple.com/news/rss/news.rss', category: 'Official' },
+  { label: 'Apple Newsroom', url: 'https://www.apple.com/newsroom/rss-feed.rss', category: 'Official' },
   { label: 'Google AI Blog', url: 'https://blog.google/technology/ai/rss/', category: 'Official' },
   { label: 'OpenAI News', url: 'https://openai.com/news/rss.xml', category: 'AI' },
+  { label: 'Microsoft AI Blog', url: 'https://blogs.microsoft.com/ai/feed/', category: 'Official' },
+  { label: 'Apple Machine Learning Research', url: 'https://machinelearning.apple.com/rss.xml', category: 'Research' },
+  { label: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index', category: 'Technical Reporting' },
+  { label: 'MIT Technology Review — AI', url: 'https://www.technologyreview.com/topic/artificial-intelligence/feed/', category: 'Research' },
+  { label: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss', category: 'Research' },
+  { label: 'Nature — Machine Learning', url: 'https://www.nature.com/subjects/machine-learning.rss', category: 'Research' },
+  { label: 'AWS Machine Learning Blog', url: 'https://aws.amazon.com/blogs/machine-learning/feed/', category: 'Technical Reporting' },
+  { label: 'NVIDIA Developer Blog', url: 'https://developer.nvidia.com/blog/feed/', category: 'Technical Reporting' },
+  { label: 'Hugging Face Blog', url: 'https://huggingface.co/blog/feed.xml', category: 'Open Source AI' },
+  { label: 'Google Research', url: 'https://research.google/blog/rss/', category: 'Research' },
+  { label: 'Meta Engineering', url: 'https://engineering.fb.com/feed/', category: 'Engineering' },
+  { label: 'InfoQ AI & Machine Learning', url: 'https://feed.infoq.com/ai-ml', category: 'Engineering' },
+  { label: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/', category: 'Security' },
+  { label: 'Schneier on Security', url: 'https://www.schneier.com/feed/atom/', category: 'Security' },
+  { label: 'WIRED — AI', url: 'https://www.wired.com/feed/tag/ai/latest/rss', category: 'Reporting' },
+  { label: 'The Verge — AI', url: 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', category: 'Reporting' },
+  { label: 'TechCrunch — AI', url: 'https://techcrunch.com/category/artificial-intelligence/feed/', category: 'Reporting' },
 ];
 
 export default function Watchlist() {
   const navigate = useNavigate();
   const [items, setItems] = useState<WatchlistItem[]>([]);
+  const [health, setHealth] = useState<SourceHealth[]>([]);
   const [loading, setLoading] = useState(true);
   const [newUrl, setNewUrl] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -39,6 +51,8 @@ export default function Watchlist() {
     try {
       const data = await api.getWatchlist();
       setItems(data.items || []);
+      const healthData = await api.getSourceHealth();
+      setHealth(healthData.sources || []);
     } catch (e: any) {
       toast('Failed to load watchlist', 'error');
     } finally {
@@ -207,6 +221,44 @@ export default function Watchlist() {
           </div>
         </section>
 
+        {/* Source Health */}
+        {health.length > 0 && (
+          <section className="card p-5 mb-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint">Source Health</h2>
+                <p className="text-[12px] text-sub mt-1">Feeds are ranked by useful output, not volume alone.</p>
+              </div>
+              <span className="text-[11px] text-faint">{health.length} tracked</span>
+            </div>
+            <div className="space-y-3">
+              {health.slice(0, 8).map((source) => {
+                const average = source.quality_count ? Math.round(source.quality_total / source.quality_count) : null;
+                const filterRate = source.stories_seen ? Math.round((source.stories_filtered / source.stories_seen) * 100) : 0;
+                return (
+                  <div key={source.feed_url} className="rounded-lg border border-edge bg-surface p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-ink truncate">{source.label}</div>
+                        <div className="text-[11px] text-faint truncate">{source.feed_url}</div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[13px] font-semibold text-brand-700">{average === null ? 'Pending' : `${average}/100`}</div>
+                        <div className="text-[10px] text-faint">quality</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-sub">
+                      <span>{source.stories_seen} seen</span>
+                      <span>{source.drafts_created} drafts</span>
+                      <span>{filterRate}% filtered</span>
+                      {source.last_error && <span className="text-red-600">Last scan failed</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
         {/* Watchlist Management */}
         <section className="card p-5">
           <div className="flex items-center justify-between mb-4">

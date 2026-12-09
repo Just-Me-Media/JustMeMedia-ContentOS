@@ -32,10 +32,22 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-# If the server is not responding, start it via a LaunchAgent so it survives
-# this launcher exiting. Plain nohup/& inherits the app's process group and is
-# killed by launchd; `launchctl submit` ties the job to the submitting process.
-if ! curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
+# If the server is not responding, or belongs to an older/moved project copy,
+# replace it with the server from this launcher’s project path.
+server_is_current() {
+  status_payload="$(curl -fsS --max-time 2 "$URL/api/status" 2>/dev/null || true)"
+  printf '%s' "$status_payload" | grep -F '"project_root": "'"$PROJECT_PATH"'"' >/dev/null 2>&1
+}
+PLIST_DIR="$HOME/Library/LaunchAgents"
+PLIST="$PLIST_DIR/com.justmemedia.contentos.plist"
+if ! server_is_current || ! grep -q "CONTENTOS_LOAD_KEYS" "$PLIST" 2>/dev/null; then
+  if curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
+    log "Stopping server from a different or stale project path"
+    for pid in $(lsof -ti :8765 2>/dev/null || true); do
+      kill "$pid" 2>/dev/null || true
+    done
+    sleep 0.75
+  fi
   log "Installing LaunchAgent for server"
   PLIST_DIR="$HOME/Library/LaunchAgents"
   PLIST="$PLIST_DIR/com.justmemedia.contentos.plist"
@@ -52,6 +64,10 @@ if ! curl -fsS --max-time 2 "$URL/api/status" >/dev/null 2>&1; then
     <string>$PROJECT_PATH/app/server.py</string>
   </array>
   <key>WorkingDirectory</key><string>$PROJECT_PATH</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CONTENTOS_LOAD_KEYS</key><string>1</string>
+  </dict>
   <key>StandardOutPath</key><string>$LOG_DIR/server.stdout.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/server.stderr.log</string>
   <key>RunAtLoad</key><true/>
@@ -79,9 +95,19 @@ fi
 # Prefer a Chrome "app mode" window; fall back to the default browser.
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 if [ -x "$CHROME" ]; then
-  open -na "Google Chrome" --args --app="$URL" --user-data-dir="$HOME/Library/Application Support/ContentOS/chrome-app-profile"
+  # Check for an actual ContentOS window, not merely a background Chrome process.
+  # Chrome can remain alive after its app window was closed.
+  window_urls="$(osascript -e 'tell application "Google Chrome" to get URL of every window' 2>/dev/null || true)"
+  if printf '%s' "$window_urls" | grep -F "$URL" >/dev/null 2>&1; then
+    osascript -e 'tell application "Google Chrome" to activate' >/dev/null 2>&1 || true
+    log "Focused existing Chrome app window"
+  else
+    open -na "Google Chrome" --args --app="$URL" --user-data-dir="$HOME/Library/Application Support/ContentOS/chrome-app-profile"
+    log "Opened new Chrome app window"
+  fi
 else
   open "$URL"
+  log "Opened browser window"
 fi
 log "Opened UI at $URL"
 exit 0
