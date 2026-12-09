@@ -984,6 +984,7 @@ def compose_branded_image(filename: str, headline: str, logo_id: str, source_lab
                     return {"ok": True, "filename": png_name, "url": f"/api/media/{png_name}", "svg_filename": out_name, "logo_id": logo_id}
         except (OSError, subprocess.SubprocessError):
             pass
+    return {"ok": True, "filename": out_name, "url": f"/api/media/{out_name}", "logo_id": logo_id}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PHASE E: WEBHOOK DISPATCHER

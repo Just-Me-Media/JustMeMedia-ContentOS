@@ -13,6 +13,7 @@ from app.server import (
 )
 import app.server as s
 from contextlib import contextmanager
+from unittest.mock import patch
 
 
 class TestHelpers(unittest.TestCase):
@@ -1233,7 +1234,8 @@ class TestApprovalSafety(unittest.TestCase):
         self.assertIn(f"Source: {url}", attributed)
         self.assertEqual(ensure_source_attribution(attributed, url, "LinkedIn"), attributed)
 
-    def test_branded_compositor_requires_real_asset_and_embeds_source(self):
+    @contextmanager
+    def _branded_compositor_env(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             original_media = s.MEDIA_DIR
             original_catalog = dict(s.LOGO_CATALOG)
@@ -1243,22 +1245,35 @@ class TestApprovalSafety(unittest.TestCase):
             s.LOGO_CATALOG = {"testbrand": {"label": "Test Brand", "keywords": ("test",), "asset": "test-logo.svg"}}
             try:
                 (Path(tmp_dir) / "base.png").write_bytes(b"not-a-real-png")
-                logo_path = Path(tmp_dir) / "test-logo.svg"
-                logo_path.write_text("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=10 height=10/></svg>", encoding="utf-8")
-                try:
-                    result = compose_branded_image("base.png", "A verified headline", "testbrand", "Test Brand", "https://example.com/source")
-                    self.assertTrue(result["ok"])
-                    output = (Path(tmp_dir) / result["filename"]).read_bytes()
-                    metadata_file = result.get("svg_filename", result["filename"])
-                    metadata = (Path(tmp_dir) / metadata_file).read_bytes()
-                    self.assertIn(b"example.com/source", metadata)
-                    self.assertTrue(output.startswith(b"\x89PNG") or result["filename"].endswith(".svg"))
-                finally:
-                    logo_path.unlink()
+                (Path(tmp_dir) / "test-logo.svg").write_text(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=10 height=10/></svg>",
+                    encoding="utf-8",
+                )
+                yield Path(tmp_dir)
             finally:
                 s.MEDIA_DIR = original_media
                 s._ROOT = original_root
                 s.LOGO_CATALOG = original_catalog
+
+    def test_branded_compositor_requires_real_asset_and_embeds_source(self):
+        with self._branded_compositor_env() as tmp_dir:
+            result = compose_branded_image("base.png", "A verified headline", "testbrand", "Test Brand", "https://example.com/source")
+            self.assertTrue(result["ok"])
+            output = (tmp_dir / result["filename"]).read_bytes()
+            metadata_file = result.get("svg_filename", result["filename"])
+            metadata = (tmp_dir / metadata_file).read_bytes()
+            self.assertIn(b"example.com/source", metadata)
+            self.assertTrue(output.startswith(b"\x89PNG") or result["filename"].endswith(".svg"))
+
+    def test_branded_compositor_falls_back_to_svg_without_rasterizer(self):
+        with self._branded_compositor_env() as tmp_dir:
+            with patch("app.server.shutil.which", return_value=None):
+                result = compose_branded_image("base.png", "A verified headline", "testbrand", "Test Brand", "https://example.com/source")
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["filename"].endswith(".svg"))
+            self.assertEqual(result["url"], f"/api/media/{result['filename']}")
+            svg_bytes = (tmp_dir / result["filename"]).read_bytes()
+            self.assertIn(b"example.com/source", svg_bytes)
 
 if __name__ == "__main__":
     unittest.main()
