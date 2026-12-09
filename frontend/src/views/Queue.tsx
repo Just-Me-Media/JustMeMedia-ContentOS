@@ -242,6 +242,9 @@ export default function Queue() {
                 <p className="text-[13px] text-sub mt-2 line-clamp-2 leading-relaxed">{d.body}</p>
 
                 <div className="flex items-center gap-3 mt-3 text-[11px] text-faint">
+                  <span className="px-1.5 py-0.5 rounded bg-brand-50 text-brand-700 font-semibold border border-brand-200">
+                    {(d.brand || 'justmemedia') === 'lexsort' ? 'LexSort' : 'JustMeMedia'}
+                  </span>
                   <span className="font-semibold text-sub">{d.platform}</span>
                   {d.tags && <span>· {d.tags}</span>}
                   {d.scheduled_for && (

@@ -5,6 +5,19 @@ All notable changes to JustMeMedia ContentOS will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- **Multi-brand operations (`JustMeMedia` & `LexSort`):** `drafts` and `jobs` track `brand`, `run_roundtable()` adapts voice/focus per brand, and social adapters (`x`, `linkedin`, `facebook`, `instagram`, `youtube`, `github`) support brand-scoped credentials (`CONTENTOS_<BRAND>_*`) with base-key fallback and Settings UI management.
+- **Durable automation & daily schedule:** SQLite-backed job pipeline (`app/job_runner.py`, `/jobs`), configurable daily scan schedule (`schedule_config`, `/api/schedule-config`, `/api/schedule-run-now`), and `KeepAlive` macOS LaunchAgent.
+- **Resilient AI text fallback:** `call_ai()` automatically falls back to local Ollama or OpenAI when Gemini hits `429`/`503` quota or availability errors.
+- **Visual Calendar & Analytics Dashboard:** Month/Week Calendar grid with brand/status filters, unscheduled queue sidebar, and inspector modal; new `/analytics` dashboard (`/api/analytics`) tracking funnel throughput, brand/platform split, 14-day trend, source quality, and job reliability.
+- **Brand logo asset management & OCR guard:** Curated SVG logo registry (`brand/logos/`), trust-safe branded image composition (`compose_branded_image()` with SVG fallback), and macOS OCR text-artifact filtering (`scripts/ocr_image.swift`).
+
+### Fixed
+- `auto_publish_scheduled_drafts()` now starts unconditionally in `main()` (notifications remain gated by `NOTIFICATIONS_ENABLED`), normalizes ISO `T` `scheduled_for` timestamps, and loads all allowlisted keys from `~/.secure_keys/.env` on startup.
+- Updated LinkedIn publishing adapter to target `/rest/posts` with `LinkedIn-Version` header and added local `/api/media/` byte loading for X and Facebook uploads.
+
 ## [1.0.3] - 2026-11-17
 
 ### Added

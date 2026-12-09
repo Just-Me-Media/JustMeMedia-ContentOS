@@ -18,27 +18,27 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env, load_media_bytes
 
 TWITTER_API = "https://api.twitter.com/2"
 TWITTER_UPLOAD = "https://upload.twitter.com/1.1"
 
 
-def _oauth2_client_credentials() -> tuple[str, str]:
+def _oauth2_client_credentials(brand: str = "justmemedia") -> tuple[str, str]:
     """Return (client_id, client_secret) for OAuth 2.0 Bearer Token auth."""
     return (
-        os.environ.get("CONTENTOS_X_CLIENT_ID", "").strip(),
-        os.environ.get("CONTENTOS_X_CLIENT_SECRET", "").strip(),
+        brand_env(brand, "CONTENTOS_X_CLIENT_ID"),
+        brand_env(brand, "CONTENTOS_X_CLIENT_SECRET"),
     )
 
 
-def _get_bearer_token() -> str:
+def _get_bearer_token(brand: str = "justmemedia") -> str:
     """Get OAuth 2.0 Bearer Token using client credentials grant.
     
     Returns the bearer token or empty string if auth fails.
     """
     import base64
-    client_id, client_secret = _oauth2_client_credentials()
+    client_id, client_secret = _oauth2_client_credentials(brand)
     if not client_id or not client_secret:
         return ""
     
@@ -77,45 +77,38 @@ def _get_bearer_token() -> str:
     return ""
 
 
-def _bearer() -> str:
-    """Get the Bearer token. Prefers OAuth 2.0 client credentials grant,
-    falls back to pre-generated access token if set."""
-    # First try OAuth 2.0 client credentials
-    token = _get_bearer_token()
-    if token:
-        return token
-    
-    # Fall back to pre-set access token
-    return os.environ.get("CONTENTOS_X_ACCESS_TOKEN",
-                          os.environ.get("X_ACCESS_TOKEN",
-                          os.environ.get("TWITTER_ACCESS_TOKEN", ""))).strip()
+def _bearer(brand: str = "justmemedia") -> str:
+    """Get the Bearer token. Prefers pre-set access token, then OAuth 2.0 client credentials grant."""
+    preset = brand_env(brand, "CONTENTOS_X_ACCESS_TOKEN", "X_ACCESS_TOKEN", "TWITTER_ACCESS_TOKEN")
+    if preset:
+        return preset
+    return _get_bearer_token(brand)
 
 
-def _oauth1_access_token() -> str:
+def _oauth1_access_token(brand: str = "justmemedia") -> str:
     """Return the OAuth 1.0a access token (falls back to bearer token)."""
-    return os.environ.get("CONTENTOS_X_OAUTH_ACCESS_TOKEN",
-                         os.environ.get("CONTENTOS_X_ACCESS_TOKEN", "")).strip()
+    return brand_env(brand, "CONTENTOS_X_OAUTH_ACCESS_TOKEN", "CONTENTOS_X_ACCESS_TOKEN")
 
 
-def _oauth1() -> tuple[str, str, str, str]:
+def _oauth1(brand: str = "justmemedia") -> tuple[str, str, str, str]:
     """Return (consumer_key, consumer_secret, access_token, access_token_secret) or empty strings."""
     return (
-        os.environ.get("CONTENTOS_X_CONSUMER_KEY", "").strip(),
-        os.environ.get("CONTENTOS_X_CONSUMER_SECRET", "").strip(),
-        _oauth1_access_token(),
-        os.environ.get("CONTENTOS_X_ACCESS_TOKEN_SECRET", "").strip(),
+        brand_env(brand, "CONTENTOS_X_CONSUMER_KEY"),
+        brand_env(brand, "CONTENTOS_X_CONSUMER_SECRET"),
+        _oauth1_access_token(brand),
+        brand_env(brand, "CONTENTOS_X_ACCESS_TOKEN_SECRET"),
     )
 
 
-def _oauth1_header(method: str, url: str, params: dict | None = None) -> str:
+def _oauth1_header(method: str, url: str, params: dict | None = None, brand: str = "justmemedia") -> str:
     """Build an OAuth 1.0a Authorization header for the given request."""
     import time
     import hashlib
     import hmac
 
-    ck, cs, at, ats = _oauth1()
+    ck, cs, at, ats = _oauth1(brand)
     if not at:
-        at = _bearer()
+        at = _bearer(brand)
     if not (ck and cs and at and ats):
         return ""
 
@@ -148,22 +141,22 @@ def _oauth1_header(method: str, url: str, params: dict | None = None) -> str:
     )
 
 
-def _upload_media(media_url: str) -> str:
+def _upload_media(media_url: str, brand: str = "justmemedia") -> str:
     """Upload media to Twitter and return a media_id string."""
     if not media_url:
         return ""
     try:
-        # Download the media
-        with urllib.request.urlopen(media_url, timeout=30) as resp:
-            media_data = resp.read()
+        media_data = load_media_bytes(media_url)
+        if not media_data:
+            return ""
 
         # Init upload
         init_params = urllib.parse.urlencode({
             "command": "INIT",
             "total_bytes": str(len(media_data)),
-            "media_type": "image/jpeg",
+            "media_type": "image/jpeg" if media_url.lower().endswith((".jpg", ".jpeg")) else "image/png",
         }).encode()
-        auth = _oauth1_header("POST", f"{TWITTER_UPLOAD}/media/upload.json")
+        auth = _oauth1_header("POST", f"{TWITTER_UPLOAD}/media/upload.json", brand=brand)
         init_req = urllib.request.Request(
             f"{TWITTER_UPLOAD}/media/upload.json",
             data=init_params,
@@ -188,7 +181,7 @@ def _upload_media(media_url: str) -> str:
                 "segment_index": "0",
             }).encode() + b"&media_data=" + base64.b64encode(media_data),
             headers={
-                "Authorization": auth,
+                "Authorization": _oauth1_header("POST", f"{TWITTER_UPLOAD}/media/upload.json", brand=brand),
                 "Content-Type": "application/x-www-form-urlencoded",
             },
             method="POST",
@@ -204,7 +197,7 @@ def _upload_media(media_url: str) -> str:
                 "media_id": media_id,
             }).encode(),
             headers={
-                "Authorization": auth,
+                "Authorization": _oauth1_header("POST", f"{TWITTER_UPLOAD}/media/upload.json", brand=brand),
                 "Content-Type": "application/x-www-form-urlencoded",
             },
             method="POST",
@@ -218,11 +211,12 @@ def _upload_media(media_url: str) -> str:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
-    """Publish a tweet to X / Twitter using OAuth 2.0 Bearer Token."""
-    token = _bearer()
-    ck, cs, at, ats = _oauth1()
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
+    """Publish a tweet to X / Twitter using OAuth 1.0a or OAuth 2.0 Bearer Token."""
+    ck, cs, at, ats = _oauth1(brand)
     use_oauth1 = bool(ck and cs and at and ats)
+    token = "" if use_oauth1 else _bearer(brand)
 
     if not use_oauth1 and not token:
         return PublishResult(ok=False, platform="x",
@@ -242,13 +236,13 @@ def publish(draft_id: int, title: str, body: str,
 
     # Upload media if provided (requires OAuth 1.0a)
     if (media_url or image_url) and use_oauth1:
-        mid = _upload_media(media_url or image_url)
+        mid = _upload_media(media_url or image_url, brand=brand)
         if mid:
             payload["media"] = {"media_ids": [mid]}
 
     data = json.dumps(payload).encode()
     if use_oauth1:
-        auth = _oauth1_header("POST", f"{TWITTER_API}/tweets")
+        auth = _oauth1_header("POST", f"{TWITTER_API}/tweets", brand=brand)
         headers = {
             "Authorization": auth,
             "Content-Type": "application/json",

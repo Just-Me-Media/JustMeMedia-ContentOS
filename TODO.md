@@ -1,6 +1,6 @@
 # JustMeMedia ContentOS — Project Roadmap & Status
 
-> Last updated: 2026-11-10
+> Last updated: 2026-12-09
 
 ---
 
@@ -19,7 +19,11 @@
 - [x] **4-Agent Consensus Pipeline**: Drafter ➔ Fact-Checker ➔ Hook Optimizer ➔ Anti-Slop Filter.
 - [x] **Human Approval State Machine**: `Draft` ➔ `Approved` ➔ `Published` with audit trail.
 - [x] **Webhook Dispatcher**: One-click dispatch of drafts to Discord, Slack, n8n, Make.
-- [x] **Unit Test Suite**: 37/37 passing unit tests in <0.5s.
+- [x] **Durable Automation Job Queue (`/jobs`) & Daily Schedule**: SQLite-backed feed scan, deep research, drafting, quality review, and image jobs with retry/backoff, configurable daily scan schedule (`Settings → Daily Schedule`), and `KeepAlive` LaunchAgent.
+- [x] **Multi-Brand Accounts (`JustMeMedia` & `LexSort`)**: Brand-scoped credentials, roundtable voice, branded SVG/PNG compositor (`brand/logos/`), and OCR artifact rejection.
+- [x] **Visual Calendar View (`/calendar`)**: Month/week grid with brand/status filters, unscheduled drafts sidebar, and inspector modal for approve, schedule, and publish actions.
+- [x] **Analytics Dashboard (`/analytics`)**: Pipeline funnel, brand/platform breakdown, 14-day trend, job reliability, and source health metrics.
+- [x] **Unit Test Suite**: 85/85 passing unit tests.
 
 ---
 
@@ -41,7 +45,5 @@
 
 - [ ] **X (Twitter) Direct API**: Evaluate pay-per-post fee ($0.015/post) vs continuing free one-click copy & launch.
 - [ ] **Instagram / Meta Auto-Post**: Via Meta Graph API (requires Facebook Business Manager).
-- [ ] **Analytics Dashboard**: Track engagement and impressions across published posts.
-- [ ] **Visual Calendar View**: Monthly / weekly grid of scheduled vs published posts.
 - [ ] **Competitor Feed Monitor**: Track AI lab announcements and surface content gaps in real-time.
 

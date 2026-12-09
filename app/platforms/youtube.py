@@ -15,19 +15,17 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env
 
 YOUTUBE_API = "https://www.googleapis.com/youtube/v3"
 
 
-def _api_key() -> str:
-    return os.environ.get("CONTENTOS_YOUTUBE_API_KEY",
-                          os.environ.get("YOUTUBE_API_KEY",
-                          os.environ.get("GOOGLE_API_KEY", ""))).strip()
+def _api_key(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_YOUTUBE_API_KEY", "YOUTUBE_API_KEY", "GOOGLE_API_KEY")
 
 
-def _channel_id() -> str:
-    return os.environ.get("CONTENTOS_YOUTUBE_CHANNEL_ID", "mine").strip()
+def _channel_id(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_YOUTUBE_CHANNEL_ID", default="mine")
 
 
 def _upload_thumbnail(video_id: str, image_url: str, api_key: str) -> bool:
@@ -50,13 +48,14 @@ def _upload_thumbnail(video_id: str, image_url: str, api_key: str) -> bool:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
     """Publish a video to YouTube.
 
     Since we don't have a local video file, this creates a YouTube Short
     or community post with the draft text and thumbnail.
     """
-    api_key = _api_key()
+    api_key = _api_key(brand)
     if not api_key:
         return PublishResult(ok=False, platform="youtube",
                              error="YouTube API key not configured")

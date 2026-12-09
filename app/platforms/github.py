@@ -16,22 +16,21 @@ import os
 import urllib.error
 import urllib.request
 
-from app.platforms import PublishResult
+from app.platforms import PublishResult, brand_env
 
 GITHUB_API = "https://api.github.com"
 
 
-def _token() -> str:
-    return os.environ.get("CONTENTOS_GITHUB_TOKEN",
-                          os.environ.get("GITHUB_TOKEN", "")).strip()
+def _token(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_GITHUB_TOKEN", "GITHUB_TOKEN")
 
 
-def _username() -> str:
-    return os.environ.get("CONTENTOS_GITHUB_USERNAME", "").strip()
+def _username(brand: str = "justmemedia") -> str:
+    return brand_env(brand, "CONTENTOS_GITHUB_USERNAME")
 
 
-def _auth_headers() -> dict:
-    tok = _token()
+def _auth_headers(brand: str = "justmemedia") -> dict:
+    tok = _token(brand)
     headers = {
         "Accept": "application/vnd.github.v3+json",
         "Content-Type": "application/json",
@@ -43,9 +42,10 @@ def _auth_headers() -> dict:
 
 
 def publish(draft_id: int, title: str, body: str,
-            image_url: str = "", media_url: str = "") -> PublishResult:
+            image_url: str = "", media_url: str = "",
+            brand: str = "justmemedia") -> PublishResult:
     """Publish a draft as a GitHub Gist."""
-    token = _token()
+    token = _token(brand)
     if not token:
         return PublishResult(ok=False, platform="github",
                              error="GitHub token not configured")
@@ -67,7 +67,7 @@ def publish(draft_id: int, title: str, body: str,
     req = urllib.request.Request(
         f"{GITHUB_API}/gists",
         data=gist_body,
-        headers=_auth_headers(),
+        headers=_auth_headers(brand),
         method="POST",
     )
     try:
