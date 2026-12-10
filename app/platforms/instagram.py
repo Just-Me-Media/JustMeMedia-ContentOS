@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 from app.platforms import PublishResult, brand_env
+from app.media_host import ensure_public_media_url
 
 FB_API = "https://graph.facebook.com/v19.0"
 
@@ -115,10 +116,14 @@ def publish(draft_id: int, title: str, body: str,
     # Instagram caption limit is 2200 chars
     caption = caption[:2200]
 
-    img = image_url or media_url
-    if not img:
+    img_raw = image_url or media_url
+    if not img_raw:
         return PublishResult(ok=False, platform="instagram",
                              error="Instagram requires an image — none provided")
+    img, media_err = ensure_public_media_url(img_raw)
+    if not img:
+        return PublishResult(ok=False, platform="instagram",
+                             error=media_err or "Instagram requires a public image URL.")
 
     container_id = _upload_container(ig_user, token, caption, img)
     if not container_id:

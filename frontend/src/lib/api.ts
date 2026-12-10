@@ -21,8 +21,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   getJobs: (status = '', limit = 100) => request<import('./types').Job[]>(`/api/jobs?status=${encodeURIComponent(status)}&limit=${limit}`),
-  getCredentialStatus: () => request<{ ok: boolean; configured: Record<string, boolean>; brands?: Record<string, Record<string, boolean>> }>('/api/credential-status'),
-  saveCredential: (key: string, value: string) => request<{ ok: boolean; configured: Record<string, boolean>; brands?: Record<string, Record<string, boolean>> }>('/api/credentials', { method: 'POST', body: JSON.stringify({ key, value }) }),
+  getCredentialStatus: () => request<{ ok: boolean; configured: Record<string, boolean>; brands?: Record<string, Record<string, boolean>>; r2_configured?: boolean }>('/api/credential-status'),
+  saveCredential: (key: string, value: string) => request<{ ok: boolean; configured: Record<string, boolean>; brands?: Record<string, Record<string, boolean>>; r2_configured?: boolean }>('/api/credentials', { method: 'POST', body: JSON.stringify({ key, value }) }),
+  startOAuth: (provider: 'linkedin' | 'x', brand: string) =>
+    request<{ ok: boolean; auth_url: string; provider: string; brand: string }>(`/api/oauth/${provider}/start?brand=${encodeURIComponent(brand)}`),
+  getCompetitors: () => request<{ ok: boolean; feeds: import('./types').CompetitorFeed[]; items: import('./types').CompetitorItem[] }>('/api/competitors'),
+  addCompetitor: (data: { name: string; feed_url: string; brand: string; category: string }) =>
+    request<{ ok: boolean; feed: import('./types').CompetitorFeed }>('/api/competitors/add', { method: 'POST', body: JSON.stringify(data) }),
+  removeCompetitor: (id: number) =>
+    request<{ ok: boolean }>('/api/competitors/remove', { method: 'POST', body: JSON.stringify({ id }) }),
+  scanCompetitors: (id?: number) =>
+    request<{ ok: boolean; feeds_checked: number; new_items: number; feeds: import('./types').CompetitorFeed[]; items: import('./types').CompetitorItem[] }>('/api/competitors/scan', { method: 'POST', body: JSON.stringify(id ? { id } : {}) }),
+  dismissCompetitorItem: (id: number) =>
+    request<{ ok: boolean }>('/api/competitors/dismiss', { method: 'POST', body: JSON.stringify({ id }) }),
   getScheduleConfig: () => request<{ ok: boolean; config: import('./types').ScheduleConfig }>('/api/schedule-config'),
   saveScheduleConfig: (config: Partial<import('./types').ScheduleConfig>) =>
     request<{ ok: boolean; config: import('./types').ScheduleConfig }>('/api/schedule-config', { method: 'POST', body: JSON.stringify(config) }),
@@ -67,7 +78,7 @@ export const api = {
   generatePost: (data: { title: string; platform: string; tone: string; provider: string; url?: string; deep_research?: boolean; roundtable?: boolean; auto_image?: boolean }) =>
     request<{ ok: boolean; result?: string; final_post?: string; image_prompt?: string; media_url?: string; error?: string }>('/api/generate', { method: 'POST', body: JSON.stringify(data) }),
 
-  oneClickDraft: (data: { title: string; url: string; snippet: string; platform: string; tone: string; provider: string; deep_research?: boolean }) =>
+  oneClickDraft: (data: { title: string; url: string; snippet: string; platform: string; tone: string; provider: string; deep_research?: boolean; brand?: string }) =>
     request<{ ok: boolean; title?: string; body?: string; platform?: string; image_prompt?: string; media_url?: string; scheduled_for?: string; dedup?: boolean; verification?: import('./types').VerificationReport; error?: string }>('/api/one-click-draft', { method: 'POST', body: JSON.stringify(data) }),
 
   formatThread: (text: string) => request<{ ok: boolean; tweets: string[]; count: number }>('/api/format-thread', { method: 'POST', body: JSON.stringify({ text }) }),

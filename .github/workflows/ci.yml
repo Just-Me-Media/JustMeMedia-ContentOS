@@ -68,7 +68,7 @@ jobs:
         # from App.tsx while CI stayed green because it never built the UI.
         run: |
           BUNDLE=$(ls static/assets/*.js)
-          for route in / /discover /watchlist /studio /queue /calendar /analytics /github /jobs /settings; do
+          for route in / /discover /watchlist /studio /queue /calendar /analytics /competitors /github /jobs /settings; do
             if ! grep -q "\"$route\"" "$BUNDLE"; then
               echo "::error::Route $route missing from built bundle"
               exit 1
