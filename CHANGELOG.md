@@ -5,6 +5,14 @@ All notable changes to JustMeMedia ContentOS will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Website / CMS Auto-Publisher (`app/platforms/website.py`):** Publishes approved brand drafts as HMAC-SHA256 signed JSON payloads to `JustMeMedia` and `LexSort` site endpoints with SSRF URL validation.
+- **Competitor Feed Monitor (`/competitors`):** Tracks AI lab and industry feeds, calculates topic overlap and gap scores against existing drafts/sources, and lets you draft uncovered gaps in 1 click.
+- **Cloudflare R2 Public Media Bridge (`app/media_host.py`):** Standard-library AWS SigV4 upload so local `/api/media/` images automatically resolve to public HTTPS URLs for Instagram and Website publishing.
+- **In-App OAuth Connect Flows (`Settings → Accounts & Keys`):** Built-in LinkedIn OAuth 2.0 and X OAuth 2.0 PKCE start/callback routes (`/api/oauth/*/start`, `/oauth/*/callback`) storing brand-scoped tokens in `~/.secure_keys/.env`.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

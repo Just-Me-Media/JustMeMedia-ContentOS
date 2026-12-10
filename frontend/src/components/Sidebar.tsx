@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Compass, Wand2, Inbox, CalendarDays, BarChart3, Flame, Rss, Settings, PanelLeftClose, PanelLeft, Plus, Workflow } from 'lucide-react';
+import { LayoutDashboard, Compass, Wand2, Inbox, CalendarDays, BarChart3, Radar, Flame, Rss, Settings, PanelLeftClose, PanelLeft, Plus, Workflow } from 'lucide-react';
 import clsx from 'clsx';
 import { ToastProvider } from './Toast';
 
@@ -12,6 +12,7 @@ const NAV = [
   { to: '/queue', icon: Inbox, label: 'Queue' },
   { to: '/calendar', icon: CalendarDays, label: 'Calendar' },
   { to: '/analytics', icon: BarChart3, label: 'Analytics' },
+  { to: '/competitors', icon: Radar, label: 'Competitors' },
   { to: '/github', icon: Flame, label: 'GitHub Weekly' },
   { to: '/jobs', icon: Workflow, label: 'Automation' },
   { to: '/settings', icon: Settings, label: 'Settings' },

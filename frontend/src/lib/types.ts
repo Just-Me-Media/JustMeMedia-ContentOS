@@ -174,6 +174,34 @@ export interface AnalyticsData {
   daily_activity: Array<{ date: string; drafted: number; published: number }>;
   schedule: ScheduleConfig;
 }
+
+export interface CompetitorFeed {
+  id: number;
+  name: string;
+  feed_url: string;
+  brand: string;
+  category: string;
+  enabled: number;
+  last_checked: string;
+  last_error: string;
+  created_at: string;
+}
+
+export interface CompetitorItem {
+  id: number;
+  feed_id: number;
+  feed_name: string;
+  brand: string;
+  category: string;
+  title: string;
+  url: string;
+  summary: string;
+  published_at: string;
+  topic_overlap: number;
+  gap_score: number;
+  dismissed: number;
+  created_at: string;
+}
 export interface WatchlistItem {
   id: number;
   url: string;

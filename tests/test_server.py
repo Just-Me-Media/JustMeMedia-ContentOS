@@ -1355,5 +1355,106 @@ class TestApprovalSafety(unittest.TestCase):
             finally:
                 s.DB_PATH = orig
 
+    def test_website_adapter_signs_payload_and_blocks_ssrf(self):
+        import hashlib, hmac
+        from app.platforms import website
+        captured = {}
+
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return b'{"id":"post-42","live_url":"https://justmemedia.ca/blog/post-42"}'
+
+        def fake_urlopen(req, timeout=30):
+            captured["url"] = req.full_url
+            captured["sig"] = req.headers.get("X-contentos-signature") or req.headers.get("X-ContentOS-Signature")
+            captured["body"] = req.data
+            return FakeResp()
+
+        with patch.dict(os.environ, {
+            "CONTENTOS_LEXSORT_WEBSITE_WEBHOOK_URL": "https://lexsort.com/api/publish",
+            "CONTENTOS_LEXSORT_WEBSITE_SECRET": "topsecret",
+        }, clear=True):
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                res = website.publish(7, "LexSort Launch", "Body copy", brand="lexsort")
+            self.assertTrue(res.ok)
+            self.assertEqual(res.post_id, "post-42")
+            expected = "sha256=" + hmac.new(b"topsecret", captured["body"], hashlib.sha256).hexdigest()
+            self.assertEqual(captured["sig"], expected)
+
+        with patch.dict(os.environ, {"CONTENTOS_WEBSITE_WEBHOOK_URL": "http://169.254.169.254/latest"}, clear=True):
+            blocked = website.publish(8, "SSRF", "Body")
+            self.assertFalse(blocked.ok)
+
+    def test_competitor_monitor_gap_scoring_and_dismiss(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            orig = s.DB_PATH
+            s.DB_PATH = Path(tmp_dir) / "test.db"
+            s.connect_db().close()
+            try:
+                stamp = s.now_iso()
+                with s.db() as conn:
+                    conn.execute(
+                        "INSERT INTO drafts(title, body, platform, status, source_url, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                        ("OpenAI Releases GPT-5 Reasoning Benchmark", "Body", "LinkedIn", "Draft", "https://example.com/gpt5", stamp, stamp),
+                    )
+                feed = s.add_competitor_feed("AI Lab", "https://example.com/rss.xml", brand="lexsort", category="AI Lab")
+                mock_stories = [
+                    {"title": "OpenAI Releases GPT-5 Reasoning Benchmark", "url": "https://example.com/gpt5", "snippet": "Covered already", "published": "2026-12-09"},
+                    {"title": "Anthropic Introduces Legal Citation Verifier", "url": "https://example.com/legal-verifier", "snippet": "Uncovered legal AI news", "published": "2026-12-09"},
+                ]
+                with patch.object(s, "fetch_rss_feed", return_value=mock_stories):
+                    res = s.scan_competitor_feeds(feed["id"])
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["new_items"], 2)
+                self.assertEqual(res["items"][0]["title"], "Anthropic Introduces Legal Citation Verifier")
+                self.assertEqual(res["items"][0]["gap_score"], 100)
+                s.dismiss_competitor_item(res["items"][0]["id"])
+                after = s.list_competitors()
+                self.assertEqual(len(after["items"]), 1)
+            finally:
+                s.DB_PATH = orig
+
+    def test_r2_public_media_guard_and_upload(self):
+        from app import media_host
+        with patch.dict(os.environ, {}, clear=True):
+            url, err = media_host.ensure_public_media_url("/api/media/local.png")
+            self.assertEqual(url, "")
+            self.assertIn("Cloudflare R2", err)
+        with patch.dict(os.environ, {
+            "R2_ACCOUNT_ID": "abc123",
+            "R2_ACCESS_KEY_ID": "ak",
+            "R2_SECRET_ACCESS_KEY": "sk",
+            "R2_BUCKET": "media",
+            "R2_PUBLIC_BASE_URL": "https://cdn.justmemedia.ca",
+        }, clear=True), patch.object(media_host, "upload_media_file", return_value="https://cdn.justmemedia.ca/contentos/local.png"):
+            url, err = media_host.ensure_public_media_url("/api/media/local.png")
+            self.assertEqual(err, "")
+            self.assertEqual(url, "https://cdn.justmemedia.ca/contentos/local.png")
+
+    def test_oauth_start_and_callback_flow(self):
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             patch.object(Path, "home", return_value=Path(tmp_dir)), \
+             patch.dict(os.environ, {
+                 "CONTENTOS_LEXSORT_LINKEDIN_CLIENT_ID": "cid_123",
+                 "CONTENTOS_LEXSORT_LINKEDIN_CLIENT_SECRET": "csec_456",
+             }, clear=True):
+            start = s.build_oauth_start("linkedin", brand="lexsort", host_header="127.0.0.1:8765")
+            self.assertTrue(start["ok"])
+            self.assertIn("linkedin.com/oauth/v2/authorization", start["auth_url"])
+            from urllib.parse import urlparse, parse_qs
+            state = parse_qs(urlparse(start["auth_url"]).query)["state"][0]
+
+            class FakeTokResp:
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self): return b'{"access_token":"li_tok_xyz"}'
+
+            with patch("urllib.request.urlopen", return_value=FakeTokResp()):
+                ok, msg = s.handle_oauth_callback("linkedin", {"code": ["auth_code_1"], "state": [state]})
+            self.assertTrue(ok, msg)
+            self.assertEqual(os.environ.get("CONTENTOS_LEXSORT_LINKEDIN_ACCESS_TOKEN"), "li_tok_xyz")
+
 if __name__ == "__main__":
     unittest.main()

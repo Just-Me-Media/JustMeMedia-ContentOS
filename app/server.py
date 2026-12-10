@@ -53,8 +53,10 @@ from app.platforms import (
     publish as platform_publish,
     is_platform_configured,
     normalize_brand,
+    brand_env,
     SUPPORTED_BRANDS,
 )
+from app.media_host import r2_configured
 
 APP_NAME = "JustMeMedia"
 PRODUCT_NAME = "ContentOS"
@@ -76,10 +78,12 @@ _BRAND_SCOPED_KEY_SUFFIXES = (
     "X_ACCESS_TOKEN", "X_OAUTH_ACCESS_TOKEN", "X_CONSUMER_KEY", "X_CONSUMER_SECRET",
     "X_ACCESS_TOKEN_SECRET", "X_CLIENT_ID", "X_CLIENT_SECRET",
     "LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ORGANIZATION_URN",
+    "LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET",
     "FACEBOOK_PAGE_ACCESS_TOKEN", "FACEBOOK_PAGE_ID",
     "INSTAGRAM_ACCESS_TOKEN",
     "YOUTUBE_API_KEY", "YOUTUBE_CHANNEL_ID",
     "GITHUB_TOKEN", "GITHUB_USERNAME",
+    "WEBSITE_WEBHOOK_URL", "WEBSITE_SECRET", "WEBSITE_SITE_URL",
 )
 
 _BASE_SECURE_KEYS = {
@@ -89,6 +93,9 @@ _BASE_SECURE_KEYS = {
     "X_ACCESS_TOKEN", "TWITTER_ACCESS_TOKEN",
     "LINKEDIN_ACCESS_TOKEN", "YOUTUBE_API_KEY", "GOOGLE_API_KEY",
     "FACEBOOK_PAGE_ACCESS_TOKEN", "INSTAGRAM_ACCESS_TOKEN", "GITHUB_TOKEN",
+    "WEBSITE_WEBHOOK_URL", "WEBSITE_SECRET", "WEBSITE_SITE_URL",
+    "R2_ACCOUNT_ID", "R2_ENDPOINT", "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "R2_PUBLIC_BASE_URL",
     "DISCORD_WEBHOOK_URL", "SLACK_WEBHOOK_URL", "CUSTOM_WEBHOOK_URL",
 }
 
@@ -169,7 +176,7 @@ def credential_status() -> dict[str, bool]:
 
 
 def brand_credential_summary() -> dict[str, dict[str, bool]]:
-    platforms = ("x", "linkedin", "facebook", "instagram", "youtube", "github")
+    platforms = ("x", "linkedin", "facebook", "instagram", "youtube", "github", "website")
     return {
         b: {p: is_platform_configured(p, brand=b) for p in platforms}
         for b in SUPPORTED_BRANDS
@@ -511,6 +518,36 @@ def connect_db() -> sqlite3.Connection:
         )
     """)
     conn.execute("INSERT OR IGNORE INTO schedule_config(id) VALUES(1)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS competitor_feeds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            feed_url TEXT UNIQUE NOT NULL,
+            brand TEXT NOT NULL DEFAULT 'justmemedia',
+            category TEXT NOT NULL DEFAULT 'AI Lab',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_checked TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS competitor_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feed_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT UNIQUE NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT '',
+            topic_overlap INTEGER NOT NULL DEFAULT 0,
+            gap_score INTEGER NOT NULL DEFAULT 100,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (feed_id) REFERENCES competitor_feeds(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_competitor_items_gap ON competitor_items(dismissed, gap_score DESC)")
     conn.commit()
     return conn
 
@@ -3317,6 +3354,287 @@ def get_analytics_summary() -> dict:
     }
 
 
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "your",
+    "about", "have", "will", "what", "when", "where", "how", "why", "are",
+    "was", "were", "new", "more", "than", "over", "under", "just",
+})
+
+
+def _topic_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    return {w for w in words if w not in _STOP_WORDS}
+
+
+def _topic_gap_score(title: str, summary: str, covered_titles: list[str], covered_urls: set[str], url: str) -> tuple[int, int]:
+    """Return (topic_overlap_pct, gap_score) relative to existing drafts/sources."""
+    if url and url in covered_urls:
+        return 100, 0
+    item_tokens = _topic_tokens(f"{title} {summary[:240]}")
+    if not item_tokens or not covered_titles:
+        return 0, 100
+    best = 0.0
+    for existing in covered_titles:
+        ex_tokens = _topic_tokens(existing)
+        if not ex_tokens:
+            continue
+        union = item_tokens | ex_tokens
+        if union:
+            sim = len(item_tokens & ex_tokens) / len(union)
+            if sim > best:
+                best = sim
+    overlap_pct = min(100, int(round(best * 100)))
+    return overlap_pct, max(0, 100 - overlap_pct)
+
+
+def list_competitors() -> dict:
+    with db() as conn:
+        feeds = [dict(r) for r in conn.execute("SELECT * FROM competitor_feeds ORDER BY created_at DESC, id DESC").fetchall()]
+        items = [dict(r) for r in conn.execute(
+            """SELECT i.*, f.name AS feed_name, f.brand AS brand, f.category AS category
+               FROM competitor_items i
+               JOIN competitor_feeds f ON f.id = i.feed_id
+               WHERE i.dismissed = 0
+               ORDER BY i.gap_score DESC, i.id DESC
+               LIMIT 60"""
+        ).fetchall()]
+    return {"feeds": feeds, "items": items}
+
+
+def add_competitor_feed(name: str, feed_url: str, brand: str = "justmemedia", category: str = "AI Lab") -> dict:
+    url = (feed_url or "").strip()
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise ApiError(400, "Feed URL must start with http:// or https://")
+    clean_name = (name or url).strip()[:120]
+    clean_brand = normalize_brand(brand)
+    clean_cat = (category or "AI Lab").strip()[:60]
+    stamp = now_iso()
+    with db() as conn:
+        try:
+            cur = conn.execute(
+                """INSERT INTO competitor_feeds(name, feed_url, brand, category, enabled, created_at)
+                   VALUES(?,?,?,?,1,?)""",
+                (clean_name, url, clean_brand, clean_cat, stamp),
+            )
+            row = conn.execute("SELECT * FROM competitor_feeds WHERE id=?", (cur.lastrowid,)).fetchone()
+            return dict(row) if row else {}
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "Competitor feed URL is already registered.") from None
+
+
+def remove_competitor_feed(feed_id: int) -> None:
+    with db() as conn:
+        cur = conn.execute("DELETE FROM competitor_feeds WHERE id=?", (feed_id,))
+        if cur.rowcount == 0:
+            raise ApiError(404, "Competitor feed not found.")
+
+
+def dismiss_competitor_item(item_id: int) -> None:
+    with db() as conn:
+        cur = conn.execute("UPDATE competitor_items SET dismissed=1 WHERE id=?", (item_id,))
+        if cur.rowcount == 0:
+            raise ApiError(404, "Competitor item not found.")
+
+
+def scan_competitor_feeds(feed_id: int | None = None) -> dict:
+    """Scan enabled competitor feeds and rank uncovered topic gaps."""
+    with db() as conn:
+        if feed_id is not None:
+            feeds = [dict(r) for r in conn.execute("SELECT * FROM competitor_feeds WHERE id=?", (feed_id,)).fetchall()]
+        else:
+            feeds = [dict(r) for r in conn.execute("SELECT * FROM competitor_feeds WHERE enabled=1").fetchall()]
+        draft_rows = conn.execute("SELECT title, source_url FROM drafts").fetchall()
+        source_rows = conn.execute("SELECT title, url FROM sources").fetchall()
+    covered_titles = [r["title"] for r in draft_rows if r["title"]] + [r["title"] for r in source_rows if r["title"]]
+    covered_urls = {r["source_url"] for r in draft_rows if r["source_url"]} | {r["url"] for r in source_rows if r["url"]}
+
+    checked = 0
+    new_items = 0
+    errors: list[dict] = []
+    stamp = now_iso()
+    for feed in feeds:
+        checked += 1
+        try:
+            stories = filter_low_quality_stories(fetch_rss_feed(feed["feed_url"], limit=8))
+            with db() as conn:
+                for st in stories:
+                    s_url = (st.get("url") or "").strip()
+                    s_title = (st.get("title") or "").strip()
+                    if not s_url or not s_title:
+                        continue
+                    s_summary = (st.get("snippet") or "")[:500]
+                    overlap, gap = _topic_gap_score(s_title, s_summary, covered_titles, covered_urls, s_url)
+                    cur = conn.execute(
+                        """INSERT OR IGNORE INTO competitor_items(feed_id, title, url, summary, published_at, topic_overlap, gap_score, created_at)
+                           VALUES(?,?,?,?,?,?,?,?)""",
+                        (feed["id"], s_title[:240], s_url, s_summary, st.get("published", ""), overlap, gap, stamp),
+                    )
+                    if cur.rowcount:
+                        new_items += 1
+                    else:
+                        conn.execute(
+                            "UPDATE competitor_items SET topic_overlap=?, gap_score=? WHERE url=?",
+                            (overlap, gap, s_url),
+                        )
+                conn.execute("UPDATE competitor_feeds SET last_checked=?, last_error='' WHERE id=?", (stamp, feed["id"]))
+        except Exception as exc:
+            errors.append({"feed_id": feed["id"], "error": str(exc)})
+            with db() as conn:
+                conn.execute("UPDATE competitor_feeds SET last_checked=?, last_error=? WHERE id=?", (stamp, str(exc)[:200], feed["id"]))
+    data = list_competitors()
+    return {"ok": True, "feeds_checked": checked, "new_items": new_items, "errors": errors, **data}
+
+
+_OAUTH_STATES: dict[str, dict] = {}
+_OAUTH_LOCK = threading.Lock()
+
+
+def _oauth_redirect_uri(provider: str, host_header: str = "") -> str:
+    host = host_header.strip() if host_header else f"127.0.0.1:{PORT}"
+    return f"http://{host}/oauth/{provider}/callback"
+
+
+def build_oauth_start(provider: str, brand: str = "justmemedia", host_header: str = "") -> dict:
+    """Create a state-tracked OAuth 2.0 authorization URL for LinkedIn or X."""
+    import base64
+    import secrets
+    prov = provider.lower().strip()
+    resolved_brand = normalize_brand(brand)
+    state = secrets.token_urlsafe(24)
+    redirect_uri = _oauth_redirect_uri(prov, host_header)
+
+    if prov == "linkedin":
+        client_id = brand_env(resolved_brand, "CONTENTOS_LINKEDIN_CLIENT_ID")
+        client_secret = brand_env(resolved_brand, "CONTENTOS_LINKEDIN_CLIENT_SECRET")
+        if not client_id or not client_secret:
+            raise ApiError(
+                400,
+                f"Save CONTENTOS_{resolved_brand.upper()}_LINKEDIN_CLIENT_ID and "
+                f"CONTENTOS_{resolved_brand.upper()}_LINKEDIN_CLIENT_SECRET first.",
+            )
+        with _OAUTH_LOCK:
+            _OAUTH_STATES[state] = {
+                "provider": "linkedin",
+                "brand": resolved_brand,
+                "redirect_uri": redirect_uri,
+                "expires_at": time.time() + 600,
+            }
+        params = urllib.parse.urlencode({
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": state,
+            "scope": "openid profile w_member_social",
+        })
+        return {"ok": True, "provider": "linkedin", "brand": resolved_brand, "auth_url": f"https://www.linkedin.com/oauth/v2/authorization?{params}"}
+
+    if prov == "x":
+        client_id = brand_env(resolved_brand, "CONTENTOS_X_CLIENT_ID")
+        if not client_id:
+            raise ApiError(400, f"Save CONTENTOS_{resolved_brand.upper()}_X_CLIENT_ID first.")
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+        with _OAUTH_LOCK:
+            _OAUTH_STATES[state] = {
+                "provider": "x",
+                "brand": resolved_brand,
+                "redirect_uri": redirect_uri,
+                "code_verifier": verifier,
+                "expires_at": time.time() + 600,
+            }
+        params = urllib.parse.urlencode({
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "tweet.read tweet.write users.read offline.access",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        })
+        return {"ok": True, "provider": "x", "brand": resolved_brand, "auth_url": f"https://twitter.com/i/oauth2/authorize?{params}"}
+
+    raise ApiError(400, f"Unsupported OAuth provider: {provider}")
+
+
+def handle_oauth_callback(provider: str, query: dict) -> tuple[bool, str]:
+    """Validate state, exchange OAuth code for access token, and store in ~/.secure_keys/.env."""
+    import base64
+    prov = provider.lower().strip()
+    if query.get("error"):
+        err_desc = query.get("error_description", query.get("error", ["OAuth denied"]))[0]
+        return False, f"{prov} authorization failed: {err_desc}"
+    code = (query.get("code") or [""])[0].strip()
+    state = (query.get("state") or [""])[0].strip()
+    if not code or not state:
+        return False, "Missing OAuth code or state parameter."
+
+    with _OAUTH_LOCK:
+        entry = _OAUTH_STATES.pop(state, None)
+    if not entry or entry.get("provider") != prov or entry.get("expires_at", 0) < time.time():
+        return False, "Invalid or expired OAuth state. Please start the connection again from Settings."
+
+    brand = entry["brand"]
+    redirect_uri = entry["redirect_uri"]
+
+    try:
+        if prov == "linkedin":
+            client_id = brand_env(brand, "CONTENTOS_LINKEDIN_CLIENT_ID")
+            client_secret = brand_env(brand, "CONTENTOS_LINKEDIN_CLIENT_SECRET")
+            body = urllib.parse.urlencode({
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://www.linkedin.com/oauth/v2/accessToken",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                tok_data = json.loads(resp.read().decode("utf-8"))
+            token = (tok_data.get("access_token") or "").strip()
+            if not token:
+                return False, "LinkedIn did not return an access_token."
+            key_name = f"CONTENTOS_{brand.upper()}_LINKEDIN_ACCESS_TOKEN"
+            save_secure_key(key_name, token)
+            return True, f"Connected LinkedIn for {brand} ({key_name})."
+
+        if prov == "x":
+            client_id = brand_env(brand, "CONTENTOS_X_CLIENT_ID")
+            client_secret = brand_env(brand, "CONTENTOS_X_CLIENT_SECRET")
+            form = {
+                "code": code,
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_verifier": entry["code_verifier"],
+            }
+            headers = {"Content-Type": "application/x-www-form-urlencoded"}
+            if client_secret:
+                basic = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+                headers["Authorization"] = f"Basic {basic}"
+            req = urllib.request.Request(
+                "https://api.twitter.com/2/oauth2/token",
+                data=urllib.parse.urlencode(form).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                tok_data = json.loads(resp.read().decode("utf-8"))
+            token = (tok_data.get("access_token") or "").strip()
+            if not token:
+                return False, "X did not return an access_token."
+            key_name = f"CONTENTOS_{brand.upper()}_X_ACCESS_TOKEN"
+            save_secure_key(key_name, token)
+            return True, f"Connected X / Twitter for {brand} ({key_name})."
+    except Exception as exc:
+        return False, f"OAuth token exchange error: {exc}"
+    return False, f"Unsupported OAuth provider: {provider}"
+
+
 def calculate_next_scrape_time() -> datetime:
     """Calculate the next configured daily scrape time."""
     cfg = get_schedule_config()
@@ -3973,6 +4291,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_error(404)
                 return
 
+            if path in ("/oauth/linkedin/callback", "/oauth/x/callback"):
+                prov = path.split("/")[2]
+                ok, msg = handle_oauth_callback(prov, query)
+                status_label = "Connected" if ok else "Connection Failed"
+                html_body = (
+                    f"<!doctype html><html><body style='font-family:system-ui;padding:32px;max-width:560px;margin:auto'>"
+                    f"<h2>ContentOS OAuth: {html_escape(status_label)}</h2>"
+                    f"<p>{html_escape(msg)}</p>"
+                    f"<p><a href='/settings'>Return to ContentOS Settings</a></p>"
+                    f"</body></html>"
+                )
+                self._send(html_body.encode("utf-8"))
+                return
+
             # SPA fallback: any non-API route serves the React app
             if not path.startswith("/api/"):
                 self._send(_load_html().encode("utf-8"))
@@ -3982,13 +4314,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(list_jobs(query.get("status", [""])[0], query.get("limit", [50])[0]))
                 return
             if path == "/api/credential-status":
-                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary()})
+                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary(), "r2_configured": r2_configured()})
                 return
             if path == "/api/schedule-config":
                 self.send_json({"ok": True, "config": get_schedule_config()})
                 return
             if path == "/api/analytics":
                 self.send_json({"ok": True, **get_analytics_summary()})
+                return
+            if path == "/api/competitors":
+                self.send_json({"ok": True, **list_competitors()})
+                return
+            if path in ("/api/oauth/linkedin/start", "/api/oauth/x/start"):
+                prov = path.split("/")[3]
+                brand = query.get("brand", ["justmemedia"])[0]
+                host_hdr = self.headers.get("Host", "")
+                self.send_json(build_oauth_start(prov, brand=brand, host_header=host_hdr))
                 return
             if path == "/api/status":
                 self.send_json({"database": str(DB_PATH), "project_root": _ROOT, "ollama": ollama_info()})
@@ -4385,7 +4726,36 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/credentials":
                 save_secure_key(string_field(payload, "key"), string_field(payload, "value"))
-                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary()})
+                self.send_json({"ok": True, "configured": credential_status(), "brands": brand_credential_summary(), "r2_configured": r2_configured()})
+                return
+            if path == "/api/competitors/add":
+                item = add_competitor_feed(
+                    string_field(payload, "name"),
+                    string_field(payload, "feed_url"),
+                    string_field(payload, "brand") or "justmemedia",
+                    string_field(payload, "category") or "AI Lab",
+                )
+                self.send_json({"ok": True, "feed": item}, 201)
+                return
+            if path == "/api/competitors/remove":
+                fid = payload.get("id")
+                if not isinstance(fid, int):
+                    raise ApiError(400, "Integer competitor feed id is required.")
+                remove_competitor_feed(fid)
+                self.send_json({"ok": True})
+                return
+            if path == "/api/competitors/scan":
+                fid = payload.get("id")
+                if fid is not None and not isinstance(fid, int):
+                    raise ApiError(400, "Feed id must be an integer.")
+                self.send_json(scan_competitor_feeds(fid))
+                return
+            if path == "/api/competitors/dismiss":
+                iid = payload.get("id")
+                if not isinstance(iid, int):
+                    raise ApiError(400, "Integer item id is required.")
+                dismiss_competitor_item(iid)
+                self.send_json({"ok": True})
                 return
             if path == "/api/schedule-config":
                 cfg = update_schedule_config(payload)

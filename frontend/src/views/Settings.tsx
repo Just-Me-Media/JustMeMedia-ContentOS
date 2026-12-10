@@ -16,17 +16,31 @@ interface CredentialField {
 }
 
 type BrandId = 'justmemedia' | 'lexsort';
-type SocialPlatform = 'x' | 'linkedin' | 'facebook' | 'instagram' | 'youtube' | 'github';
+type SocialPlatform = 'x' | 'linkedin' | 'facebook' | 'instagram' | 'youtube' | 'github' | 'website';
 
-const SOCIAL_PLATFORMS: Array<{ id: SocialPlatform; label: string; help: string; note: string; suffixes: Array<{ suffix: string; label: string; placeholder: string }> }> = [
+const SOCIAL_PLATFORMS: Array<{ id: SocialPlatform; label: string; help: string; note: string; oauthProvider?: 'x' | 'linkedin'; suffixes: Array<{ suffix: string; label: string; placeholder: string }> }> = [
+  {
+    id: 'website',
+    label: 'Website / Blog Webhook',
+    help: 'https://justmemedia.ca',
+    note: 'Publishes approved brand posts as HMAC-SHA256 signed JSON directly to your own site/CMS endpoint.',
+    suffixes: [
+      { suffix: 'WEBSITE_WEBHOOK_URL', label: 'Webhook / CMS Endpoint URL', placeholder: 'https://justmemedia.ca/api/contentos' },
+      { suffix: 'WEBSITE_SECRET', label: 'Signing Secret (optional)', placeholder: 'Shared HMAC secret' },
+      { suffix: 'WEBSITE_SITE_URL', label: 'Public Site Base URL (optional)', placeholder: 'https://justmemedia.ca' },
+    ],
+  },
   {
     id: 'x',
     label: 'X / Twitter',
     help: 'https://developer.twitter.com/en/portal/dashboard',
-    note: 'OAuth 1.0a keys enable tweets + media uploads.',
+    note: 'OAuth 1.0a keys enable tweets + media uploads; or save Client ID/Secret and click Connect via OAuth.',
+    oauthProvider: 'x',
     suffixes: [
-      { suffix: 'X_ACCESS_TOKEN', label: 'Bearer Token', placeholder: 'AAAA...' },
-      { suffix: 'X_OAUTH_ACCESS_TOKEN', label: 'OAuth Access Token', placeholder: '12345-...' },
+      { suffix: 'X_CLIENT_ID', label: 'OAuth 2.0 Client ID', placeholder: 'Client ID' },
+      { suffix: 'X_CLIENT_SECRET', label: 'OAuth 2.0 Client Secret', placeholder: 'Client secret' },
+      { suffix: 'X_ACCESS_TOKEN', label: 'Bearer / OAuth2 Token', placeholder: 'AAAA...' },
+      { suffix: 'X_OAUTH_ACCESS_TOKEN', label: 'OAuth 1.0a Access Token', placeholder: '12345-...' },
       { suffix: 'X_CONSUMER_KEY', label: 'Consumer Key (API Key)', placeholder: 'API key' },
       { suffix: 'X_CONSUMER_SECRET', label: 'Consumer Secret', placeholder: 'API secret' },
       { suffix: 'X_ACCESS_TOKEN_SECRET', label: 'Access Token Secret', placeholder: 'Token secret' },
@@ -36,8 +50,11 @@ const SOCIAL_PLATFORMS: Array<{ id: SocialPlatform; label: string; help: string;
     id: 'linkedin',
     label: 'LinkedIn',
     help: 'https://www.linkedin.com/developers/',
-    note: 'Set Organization URN (e.g. urn:li:organization:123456) to post to a Company Page.',
+    note: 'Save Client ID + Secret and click Connect via OAuth, or paste an OAuth Access Token directly.',
+    oauthProvider: 'linkedin',
     suffixes: [
+      { suffix: 'LINKEDIN_CLIENT_ID', label: 'App Client ID', placeholder: 'Client ID' },
+      { suffix: 'LINKEDIN_CLIENT_SECRET', label: 'App Client Secret', placeholder: 'Client secret' },
       { suffix: 'LINKEDIN_ACCESS_TOKEN', label: 'OAuth Access Token', placeholder: 'AQV...' },
       { suffix: 'LINKEDIN_ORGANIZATION_URN', label: 'Organization URN (optional)', placeholder: 'urn:li:organization:...' },
     ],
@@ -92,6 +109,14 @@ const AI_CREDENTIAL_FIELDS: Record<string, CredentialField[]> = {
   replicate: [{ key: 'REPLICATE_API_TOKEN', label: 'Replicate API Token', placeholder: 'r8_...', help: 'https://replicate.com' }],
 };
 
+const R2_FIELDS: CredentialField[] = [
+  { key: 'R2_ACCOUNT_ID', label: 'Cloudflare Account ID', placeholder: '32-char hex account ID', help: 'https://dash.cloudflare.com/' },
+  { key: 'R2_BUCKET', label: 'R2 Bucket Name', placeholder: 'contentos-media' },
+  { key: 'R2_PUBLIC_BASE_URL', label: 'Public Base URL (r2.dev or custom domain)', placeholder: 'https://media.justmemedia.ca' },
+  { key: 'R2_ACCESS_KEY_ID', label: 'R2 Access Key ID', placeholder: 'Access key ID' },
+  { key: 'R2_SECRET_ACCESS_KEY', label: 'R2 Secret Access Key', placeholder: 'Secret access key' },
+];
+
 function envKeyFor(brand: BrandId, suffix: string): string {
   return `CONTENTOS_${brand.toUpperCase()}_${suffix}`;
 }
@@ -107,6 +132,7 @@ export default function Settings() {
   const [checking, setChecking] = useState(false);
   const [credentialStatus, setCredentialStatus] = useState<Record<string, boolean>>({});
   const [brandStatus, setBrandStatus] = useState<Record<string, Record<string, boolean>>>({});
+  const [r2Ready, setR2Ready] = useState(false);
   const [credentialValues, setCredentialValues] = useState<Record<string, string>>({});
   const [selectedBrand, setSelectedBrand] = useState<BrandId>('justmemedia');
   const [scheduleCfg, setScheduleCfg] = useState<ScheduleConfig>({
@@ -141,6 +167,7 @@ export default function Settings() {
     api.getCredentialStatus().then((data) => {
       setCredentialStatus(data.configured || {});
       setBrandStatus(data.brands || {});
+      setR2Ready(Boolean(data.r2_configured));
     }).catch(() => {});
     api.getScheduleConfig().then((res) => {
       if (res.config) setScheduleCfg(res.config);
@@ -157,6 +184,7 @@ export default function Settings() {
       const data = await api.saveCredential(key, value);
       setCredentialStatus(data.configured || {});
       setBrandStatus(data.brands || {});
+      setR2Ready(Boolean(data.r2_configured));
       setCredentialValues((prev) => ({ ...prev, [key]: '' }));
       toast(`Saved ${key} securely`, 'success');
     } catch (error) {
@@ -203,6 +231,16 @@ export default function Settings() {
       const next = exists ? prev.platforms.filter((p) => p !== platform) : [...prev.platforms, platform];
       return { ...prev, platforms: next.length ? next : ['LinkedIn'] };
     });
+  };
+
+  const handleOAuthConnect = async (provider: 'linkedin' | 'x') => {
+    try {
+      const res = await api.startOAuth(provider, selectedBrand);
+      window.open(res.auth_url, '_blank', 'noopener,noreferrer');
+      toast(`Opened ${provider.toUpperCase()} authorization in your browser`, 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not start OAuth', 'error');
+    }
   };
 
   const copyTemplate = (keys: string[]) => {
@@ -302,6 +340,15 @@ export default function Settings() {
                           </span>
                         </div>
                         <div className="flex items-center gap-3 text-[11px]">
+                          {plat.oauthProvider && (
+                            <button
+                              type="button"
+                              onClick={() => handleOAuthConnect(plat.oauthProvider!)}
+                              className="inline-flex items-center gap-1 rounded-md bg-brand-50 border border-brand-200 px-2 py-1 text-brand-700 font-semibold hover:bg-brand-100"
+                            >
+                              Connect via OAuth <ExternalLink size={10} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => copyTemplate(keysForCopy)}
@@ -358,6 +405,54 @@ export default function Settings() {
                     </div>
                   );
                 })}
+              </div>
+            </section>
+
+            {/* Public Media Hosting (Cloudflare R2 for Instagram & Website) */}
+            <section className="card p-5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-[12px] font-bold uppercase tracking-widest text-faint">
+                  Public Media Hosting (Cloudflare R2)
+                </h2>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    r2Ready ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-edge/40 text-faint border-edge'
+                  }`}
+                >
+                  {r2Ready ? 'Configured' : 'Not configured'}
+                </span>
+              </div>
+              <p className="text-[12px] text-sub mb-4">
+                Automatically uploads local <code className="bg-edge px-1 rounded font-mono">/api/media/</code> images to public HTTPS URLs so <strong>Instagram</strong> and <strong>Website</strong> posts include images.
+              </p>
+              <div className="space-y-2.5">
+                {R2_FIELDS.map((f) => (
+                  <div key={f.key} className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="sm:w-64 text-[11px]">
+                      <div className="font-medium text-ink">{f.label}</div>
+                      <div className="text-[10px] font-mono text-faint">
+                        {f.key} {credentialStatus[f.key] ? '✓' : ''}
+                      </div>
+                    </div>
+                    <div className="flex-1 flex gap-2">
+                      <input
+                        type={f.key.includes('SECRET') || f.key.includes('KEY') ? 'password' : 'text'}
+                        value={credentialValues[f.key] || ''}
+                        onChange={(e) => setCredentialValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                        placeholder={credentialStatus[f.key] ? 'Saved — enter to replace' : f.placeholder}
+                        className="flex-1 rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] text-ink placeholder-faint focus:border-brand-500 focus:outline-none"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveCredential(f.key)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-brand-500 text-white px-3 py-1.5 text-[12px] font-semibold hover:bg-brand-600"
+                      >
+                        <Save size={12} /> Save
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </section>
 
@@ -484,7 +579,7 @@ export default function Settings() {
               <div className="rounded-xl border border-edge bg-surface p-3.5">
                 <div className="text-[12px] font-semibold text-ink mb-2">Target Platforms</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {['LinkedIn', 'X', 'Facebook', 'Instagram', 'YouTube', 'GitHub'].map((plat) => {
+                  {['LinkedIn', 'X', 'Website', 'Facebook', 'Instagram', 'YouTube', 'GitHub'].map((plat) => {
                     const active = scheduleCfg.platforms.includes(plat);
                     return (
                       <button

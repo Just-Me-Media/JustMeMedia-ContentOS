@@ -23,7 +23,10 @@
 - [x] **Multi-Brand Accounts (`JustMeMedia` & `LexSort`)**: Brand-scoped credentials, roundtable voice, branded SVG/PNG compositor (`brand/logos/`), and OCR artifact rejection.
 - [x] **Visual Calendar View (`/calendar`)**: Month/week grid with brand/status filters, unscheduled drafts sidebar, and inspector modal for approve, schedule, and publish actions.
 - [x] **Analytics Dashboard (`/analytics`)**: Pipeline funnel, brand/platform breakdown, 14-day trend, job reliability, and source health metrics.
-- [x] **Unit Test Suite**: 85/85 passing unit tests.
+- [x] **Website / CMS Auto-Publisher (`app/platforms/website.py`)**: Signed HMAC-SHA256 JSON webhook publisher per brand (`JustMeMedia` & `LexSort`) with SSRF validation.
+- [x] **Competitor Feed Monitor (`/competitors`)**: Tracks AI labs and competitor blogs, ranks topic gaps against existing drafts/sources, and launches 1-click gap drafts.
+- [x] **Cloudflare R2 Public Media Bridge & In-App OAuth (`Settings`)**: SigV4 upload for Instagram/Website public image URLs plus in-app LinkedIn and X OAuth 2.0 connect flows.
+- [x] **Unit Test Suite**: 89/89 passing unit tests.
 
 ---
 
@@ -45,5 +48,4 @@
 
 - [ ] **X (Twitter) Direct API**: Evaluate pay-per-post fee ($0.015/post) vs continuing free one-click copy & launch.
 - [ ] **Instagram / Meta Auto-Post**: Via Meta Graph API (requires Facebook Business Manager).
-- [ ] **Competitor Feed Monitor**: Track AI lab announcements and surface content gaps in real-time.
 
